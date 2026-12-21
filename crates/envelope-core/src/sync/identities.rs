@@ -67,6 +67,7 @@ fn plan(
                 email: alias.email.clone(),
                 reply_to: alias.reply_to.clone(),
                 signature: signature.clone(),
+                signature_mode: Default::default(),
                 is_default: false,
             }),
         }
@@ -133,6 +134,7 @@ mod tests {
             email: email.into(),
             reply_to: None,
             signature: signature.map(Into::into),
+            signature_mode: Default::default(),
             is_default: id == 1,
         }
     }
@@ -177,6 +179,10 @@ mod tests {
         assert_eq!(writes[1].id, 0);
         assert_eq!(writes[1].name, "Ada L.");
         assert_eq!(writes[1].email, "Work@Example.com");
+        assert_eq!(
+            writes[1].signature_mode,
+            crate::model::SignatureMode::Visual
+        );
         // A signature edited in Envelope stays; pending aliases are skipped.
         assert_eq!(writes.len(), 2);
         assert_eq!(
@@ -187,7 +193,10 @@ mod tests {
 
         // Once imported, a later Gmail change follows through.
         let synced = [
-            identity(1, "ada@gmail.com", Some("<b>Ada</b>")),
+            Identity {
+                signature_mode: crate::model::SignatureMode::Html,
+                ..identity(1, "ada@gmail.com", Some("<b>Ada</b>"))
+            },
             identity(3, "work@example.com", Some("<i>Work</i>")),
         ];
         let changed = [
@@ -197,5 +206,6 @@ mod tests {
         let (writes, _) = plan(&account, &synced, &changed, &record);
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].signature.as_deref(), Some("<b>Ada Lovelace</b>"));
+        assert_eq!(writes[0].signature_mode, crate::model::SignatureMode::Html);
     }
 }

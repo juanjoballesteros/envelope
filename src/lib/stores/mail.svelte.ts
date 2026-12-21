@@ -24,6 +24,7 @@ import { ui } from './ui.svelte';
 import { windows } from './windows.svelte';
 import { t, type MessageKey } from '../i18n';
 import { dateFormat } from '../utils/format';
+import { signatureStart } from '../utils/compose';
 
 const PAGE = 150;
 
@@ -59,8 +60,10 @@ function listKey(mailbox: Mailbox, search: string): string {
 
 /** A draft only on this computer as a row of Drafts (id: the draft's, negated). */
 function localDraftRow(d: Draft, me: Address | null): ThreadSummary {
-  const text = d.data.html
-    .replace(/<div class="envelope-(?:quote|forward|signature)">[\s\S]*$/, '')
+  const sig = signatureStart(d.data.html);
+  const html = sig < 0 ? d.data.html : d.data.html.slice(0, sig);
+  const text = html
+    .replace(/<div class="envelope-(?:quote|forward)">[\s\S]*$/, '')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')

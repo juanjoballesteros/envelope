@@ -9,6 +9,7 @@ import { rawMessages, t } from '../i18n';
 import en from '../i18n/locales/en.json';
 import { dateFormat, displayName, fileName } from '../utils/format';
 import { EMAIL, mentionedAttachment, parseMailto, sendable, wordList } from '../utils/compose';
+import { signatureBlock } from '../utils/html';
 import { isContained, isEncrypted, pgp } from './pgp.svelte';
 
 export interface ComposerState {
@@ -136,18 +137,15 @@ class Compose {
     return mail.accounts[0]?.id ?? 0;
   }
 
-  /** The signature of the identity a draft is sent from. */
-  signatureOf(data: Pick<DraftInput, 'identityId' | 'accountId'>): string | null {
-    const identity =
-      mail.identities.find((i) => i.id === data.identityId) ??
+  private identityOf(data: Pick<DraftInput, 'identityId' | 'accountId'>) {
+    return mail.identities.find((i) => i.id === data.identityId) ??
       mail.identities.find((i) => i.accountId === data.accountId && i.isDefault);
-    return identity?.signature?.trim() ? identity.signature : null;
   }
 
   private withSignature(data: DraftInput): DraftInput {
     if (data.html || data.mode !== 'new') return data;
-    const signature = this.signatureOf(data);
-    if (signature) data.html = `<p></p><div class="envelope-signature">${signature}</div>`;
+    const signature = signatureBlock(this.identityOf(data));
+    if (signature) data.html = `<p></p>${signature}`;
     return data;
   }
 
@@ -222,6 +220,11 @@ class Compose {
       const original = mail.detail?.messages.find((m) => m.id === messageId);
       if (original && isContained(original)) await pgp.open(messageId);
       const data = await api.composeReply(messageId, mode, quoteText(original?.date ?? date));
+      const identity = this.identityOf(data);
+      if (identity?.signatureMode === 'html') {
+        const signature = signatureBlock(identity);
+        if (signature) data.html = `<p></p>${signature}${data.html.replace(/^(?:<p><\/p>)+/, '')}`;
+      }
       const threadId = mail.detail ? mail.conversationOf(mail.detail.thread) : null;
       this.open(data, { inline, threadId, showCc: data.cc.length > 0 });
     } catch (e) {
@@ -233,10 +236,10 @@ class Compose {
   forwardAsAttachment(m: MessageView) {
     const subject = m.subject.trim();
     const name = fileName(subject) || fileName(t('common.noSubject'));
-    const signature = this.signatureOf({ accountId: m.accountId });
+    const signature = signatureBlock(this.identityOf({ accountId: m.accountId }));
     this.new({
       accountId: m.accountId,
-      html: signature ? `<p></p><div class="envelope-signature">${signature}</div>` : '',
+      html: signature ? `<p></p>${signature}` : '',
       subject: /^fwd?:/i.test(subject) ? subject : `Fwd: ${subject}`,
       attachments: [{ filename: `${name}.eml`, mimeType: 'message/rfc822', size: m.size, messageId: m.id }],
       replyToMessageId: m.id,

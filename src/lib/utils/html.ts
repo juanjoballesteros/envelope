@@ -1,6 +1,7 @@
 // Email HTML preparation: sanitizing, privacy protection and presentation.
 
 import DOMPurify from 'dompurify';
+import type { Identity } from '../api/types';
 import { t } from '../i18n';
 
 export interface PreparedEmail {
@@ -140,6 +141,121 @@ export function sanitizeFragment(html: string): string {
   } finally {
     DOMPurify.removeAllHooks();
   }
+}
+
+// Presentation only: no positioning, generated content or properties that can load resources.
+const SIGNATURE_STYLES = [
+  'color', 'background-color', 'opacity', 'font-family', 'font-size', 'font-weight', 'font-style',
+  'font-stretch', 'font-variant', 'line-height', 'letter-spacing', 'word-spacing', 'white-space',
+  'overflow-wrap', 'word-break', 'text-align', 'text-indent', 'text-transform', 'text-shadow',
+  'text-decoration', 'text-decoration-color', 'text-decoration-line', 'text-decoration-style',
+  'text-decoration-thickness', 'text-underline-offset', 'vertical-align', 'direction',
+  'border', 'border-top', 'border-bottom', 'border-left', 'border-right',
+  'border-color', 'border-width', 'border-style', 'border-top-width', 'border-right-width',
+  'border-bottom-width', 'border-left-width', 'border-top-style', 'border-right-style',
+  'border-bottom-style', 'border-left-style', 'border-top-color', 'border-right-color',
+  'border-bottom-color', 'border-left-color', 'border-radius', 'border-top-left-radius',
+  'border-top-right-radius', 'border-bottom-left-radius', 'border-bottom-right-radius',
+  'box-shadow', 'border-collapse', 'border-spacing', 'table-layout', 'empty-cells',
+  'box-sizing', 'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
+  'aspect-ratio', 'object-fit', 'object-position', 'padding', 'padding-top', 'padding-right',
+  'padding-bottom', 'padding-left',
+  'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'display', 'flex', 'flex-direction', 'flex-wrap', 'justify-content', 'align-items', 'align-self',
+  'gap', 'row-gap', 'column-gap', 'grid-template-columns', 'grid-template-rows',
+  'list-style-type', 'list-style-position',
+];
+const SIGNATURE_CSS_VALUE = /^[\p{L}\p{M}\p{N}\s%#.,'"()+*/_-]+$/u;
+const SIGNATURE_CSS_FUNCTIONS = new Set([
+  'rgb', 'rgba', 'hsl', 'hsla', 'hwb', 'lab', 'lch', 'oklab', 'oklch', 'color', 'color-mix',
+  'calc', 'min', 'max', 'clamp', 'repeat', 'minmax', 'fit-content',
+]);
+export const HTML_SIGNATURE = 'div.envelope-signature[data-signature-mode="html"]';
+
+function signatureStyle(style: CSSStyleDeclaration): string {
+  return SIGNATURE_STYLES.flatMap((name) => {
+    const value = style.getPropertyValue(name);
+    if (!value || !SIGNATURE_CSS_VALUE.test(value)) return [];
+    for (const [, fn, opening] of value.matchAll(/"[^"]*"|'[^']*'|([\p{L}\p{M}\p{N}_-]+)(\()?/gu)) {
+      if (opening && !SIGNATURE_CSS_FUNCTIONS.has(fn.toLowerCase())) return [];
+    }
+    const priority = style.getPropertyPriority(name) ? ' !important' : '';
+    return [`${name}: ${value}${priority};`];
+  }).join(' ');
+}
+
+function signatureImageUrl(src: string): string | null {
+  if (!/^https:\/\//i.test(src)) return null;
+  try {
+    const url = new URL(src);
+    return url.username || url.password ? null : url.href;
+  } catch {
+    return null;
+  }
+}
+
+/** The fragment saved with the signature and used in outgoing mail. */
+export function sanitizeSignature(html: string): string {
+  if (!DOMPurify.isSupported) return '';
+  // Parse and sanitize in the template's inert document, including any image URLs.
+  const fragment = document.createElement('template').content.ownerDocument.createElement('div');
+  fragment.innerHTML = html;
+  DOMPurify.sanitize(fragment, {
+    ALLOWED_TAGS: [
+      'a', 'b', 'br', 'div', 'em', 'h1', 'h2', 'h3', 'hr', 'i', 'img', 'li', 'ol', 'p', 's',
+      'span', 'strong', 'sub', 'sup', 'table', 'tbody', 'td', 'th', 'thead', 'tfoot', 'tr', 'u', 'ul',
+    ],
+    ALLOWED_ATTR: ['href', 'src', 'alt', 'style', 'align', 'valign', 'width', 'height', 'cellpadding', 'cellspacing', 'border', 'colspan', 'rowspan'],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
+    IN_PLACE: true,
+  });
+  for (const link of fragment.querySelectorAll('a[href]')) {
+    if (!/^(?:https?:\/\/|mailto:|tel:)/i.test(link.getAttribute('href')!.trim())) link.removeAttribute('href');
+  }
+  for (const image of fragment.querySelectorAll('img')) {
+    const src = signatureImageUrl(image.getAttribute('src')?.trim() ?? '');
+    if (!src) {
+      image.remove();
+      continue;
+    }
+    image.setAttribute('src', src);
+    for (const { name, value } of Array.from(image.attributes)) {
+      const dimension = (name === 'width' || name === 'height') && /^[1-9]\d*$/.test(value);
+      if (name !== 'src' && name !== 'alt' && name !== 'style' && !dimension) image.removeAttribute(name);
+    }
+  }
+  for (const el of fragment.querySelectorAll<HTMLElement>('[style]')) {
+    const style = signatureStyle(el.style);
+    if (style) el.setAttribute('style', style);
+    else el.removeAttribute('style');
+  }
+  return fragment.textContent?.trim() || fragment.querySelector('img') ? fragment.innerHTML : '';
+}
+
+/** Show alternative text locally. Only the sent HTML contains the image. */
+export function signaturePreviewHtml(html: string): string {
+  if (!html.includes('<img')) return html;
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  for (const image of template.content.querySelectorAll('img')) {
+    const label = template.content.ownerDocument.createElement('span');
+    label.textContent = `[${image.alt.trim() || t('settings.signatures.remoteImage')}]`;
+    const style = image.getAttribute('style');
+    if (style) label.setAttribute('style', style);
+    image.replaceWith(label);
+  }
+  return template.innerHTML;
+}
+
+/** The signature as a standalone block in the draft, with its editing mode. */
+export function signatureBlock(identity: Pick<Identity, 'signature' | 'signatureMode'> | undefined): string {
+  if (!identity) return '';
+  const source = identity.signature?.trim();
+  if (!source) return '';
+  if (identity.signatureMode !== 'html') return `<div class="envelope-signature">${source}</div>`;
+  const html = sanitizeSignature(source);
+  return html ? `<div class="envelope-signature" data-signature-mode="html">${html}</div>` : '';
 }
 
 function cspMeta(allowRemote: boolean): string {

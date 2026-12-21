@@ -8,6 +8,7 @@
   import Popover from './Popover.svelte';
   import { ArrowRight, Languages, Refresh, Sparkles, Wand, X } from '../icons';
   import { t } from '../i18n';
+  import { signatureStart } from '../utils/compose';
 
   let {
     x,
@@ -37,7 +38,10 @@
   let run: AiRun | null = null;
   let lastAction: (() => void) | null = null;
 
-  const plain = $derived(currentText.replace(/<div class="envelope-signature">[\s\S]*$/, '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim());
+  const plain = $derived.by(() => {
+    const sig = signatureStart(currentText);
+    return (sig < 0 ? currentText : currentText.slice(0, sig)).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+  });
   const hasText = $derived(plain.length > 0);
   const isReply = $derived(!!draft.replyToMessageId && draft.mode !== 'forward');
   const threadId = $derived(isReply ? (mail.detail?.messages.find((m) => m.id === draft.replyToMessageId)?.threadId ?? mail.detail?.thread.id ?? null) : null);

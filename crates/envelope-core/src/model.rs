@@ -222,7 +222,17 @@ pub struct Identity {
     pub email: String,
     pub reply_to: Option<String>,
     pub signature: Option<String>,
+    #[serde(default)]
+    pub signature_mode: SignatureMode,
     pub is_default: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignatureMode {
+    #[default]
+    Visual,
+    Html,
 }
 
 /// Special purpose of a folder.

@@ -101,6 +101,7 @@ for (const [lang, html, want] of [
   ['en', '<p>Thanks!</p><div class="envelope-quote"><div>On Mon, Alex wrote:</div><blockquote>I attached the file</blockquote></div>', null],
   ['en', '<p>Thanks!</p><blockquote><p>see attached</p></blockquote>', null],
   ['en', '<p>Hi</p><div class="envelope-signature"><p>Attachments are scanned for viruses</p></div>', null],
+  ['en', '<p>Hi</p><div class="envelope-signature" data-signature-mode="html"><table><tr><td>Attachments are scanned for viruses</td></tr></table></div>', null],
   ['de', '<p>Anbei die Rechnung.</p>', 'anbei'],
   ['de', '<p>Im Anhang findest du den Plan.</p>', 'anhang'],
   ['es', '<p>Te envío el contrato adjunto.</p>', 'adjunto'],

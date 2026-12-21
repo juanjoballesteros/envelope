@@ -14,12 +14,14 @@
   import { dialogs } from '../stores/dialogs.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import Popover from './Popover.svelte';
-  import { Signature, signatureRange, focusAboveSignature, written } from './editor-signature';
+  import { HtmlSignature, Signature, signatureRange, focusAboveSignature, signatureEditorContent, signatureEditorHtml, written } from './editor-signature';
+  import { HTML_SIGNATURE } from '../utils/html';
 
   let {
     html,
     placeholder,
     onupdate,
+    onready,
     focus = 0,
     showToolbar = false,
     onkeysend,
@@ -29,6 +31,7 @@
     html: string;
     placeholder?: string;
     onupdate: (html: string) => void;
+    onready?: (html: string) => void;
     focus?: number;
     showToolbar?: boolean;
     onkeysend?: () => void;
@@ -50,7 +53,7 @@
   onMount(() => {
     editor = new Editor({
       element: el!,
-      content: html,
+      content: signatureEditorContent(html),
       extensions: [
         StarterKit.configure({
           link: { openOnClick: false, autolink: true, linkOnPaste: true, HTMLAttributes: { rel: 'noopener noreferrer' } },
@@ -63,10 +66,17 @@
         FontSize,
         TextAlign.configure({ types: ['heading', 'paragraph'] }),
         Signature,
+        HtmlSignature,
         Placeholder.configure({ placeholder: () => placeholderText }),
       ],
       editorProps: {
         attributes: { class: 'prose', spellcheck: 'true' },
+        handleDOMEvents: {
+          // Redirect the click before ProseMirror moves the caret or selects the signature.
+          mousedown: (_view, event) => onMouseDown(event),
+          click: (_view, event) => stopSignatureLink(event),
+          auxclick: (_view, event) => stopSignatureLink(event),
+        },
         handleKeyDown: (_view, event) => {
           if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
             event.preventDefault();
@@ -92,12 +102,19 @@
           return false;
         },
       },
-      onUpdate: ({ editor }) => onupdate(editor.getHTML()),
+      onUpdate: ({ editor }) => onupdate(signatureEditorHtml(editor)),
       // Also while the composer is being taken down: removing the focused editor blurs it.
       onTransaction: () => untrack(() => tick++),
     });
     editorRef = editor;
+    if (onready) onready(signatureEditorHtml(editor));
   });
+
+  function stopSignatureLink(event: MouseEvent): boolean {
+    if (!(event.target instanceof Element) || !event.target.closest(`${HTML_SIGNATURE} a`)) return false;
+    event.preventDefault();
+    return true;
+  }
 
   onDestroy(() => editor?.destroy());
 
@@ -122,16 +139,18 @@
    * signature while nothing is written yet: the empty message is where people click to begin,
    * and what they type must not join the signature's last line.
    */
-  function onMouseDown(e: MouseEvent) {
-    if (!editor || e.button !== 0 || e.shiftKey || e.detail > 1) return;
+  function onMouseDown(e: MouseEvent): boolean {
+    if (!editor || e.defaultPrevented || e.button !== 0 || e.shiftKey || e.detail > 1) return false;
     const range = signatureRange(editor);
-    if (!range) return;
-    const pos = editor.view.posAtCoords({ left: e.clientX, top: e.clientY })?.pos ?? editor.state.doc.content.size;
-    const below = pos >= range.to;
-    const onSignature = pos > range.from && pos < range.to;
-    if (!below && !(onSignature && !written(editor, 0, range.from))) return;
+    if (!range) return false;
+    const signature = editor.view.nodeDOM(range.from);
+    if (!(signature instanceof HTMLElement)) return false;
+    const below = e.clientY >= signature.getBoundingClientRect().bottom;
+    const onSignature = e.target instanceof Node && signature.contains(e.target);
+    if (!below && !(onSignature && !written(editor, 0, range.from))) return false;
     e.preventDefault();
     focusAboveSignature(editor);
+    return true;
   }
 
   function insertPictures(files: File[]) {

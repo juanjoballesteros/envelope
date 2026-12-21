@@ -86,6 +86,7 @@ export interface Identity {
   email: string;
   replyTo: string | null;
   signature: string | null;
+  signatureMode: 'visual' | 'html';
   isDefault: boolean;
 }
 

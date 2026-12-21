@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS identities (
     email       TEXT NOT NULL,
     reply_to    TEXT,
     signature   TEXT,                       -- HTML
+    signature_mode TEXT NOT NULL DEFAULT 'visual' CHECK (signature_mode IN ('visual', 'html')),
     is_default  INTEGER NOT NULL DEFAULT 0,
     sort_order  INTEGER NOT NULL DEFAULT 0
 );

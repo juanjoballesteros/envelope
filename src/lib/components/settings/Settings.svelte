@@ -25,7 +25,7 @@
   import { cal } from '../../stores/calendar.svelte';
   import TimeZonePicker from '../calendar/TimeZonePicker.svelte';
   import type { Template } from '../../stores/ui.svelte';
-  import { htmlToText } from '../../utils/html';
+  import { htmlToText, sanitizeSignature, signaturePreviewHtml } from '../../utils/html';
   import { dateFormat } from '../../utils/format';
   import Editor from '../Editor.svelte';
   import { languages, resolveLanguage, t, type LanguageSetting } from '../../i18n';
@@ -80,6 +80,10 @@
   let google = $state<OAuthClient>({ clientId: '', clientSecret: '' });
   let microsoft = $state<OAuthClient>({ clientId: '', tenant: '' });
   let editing = $state<Identity | null>(null);
+  let originalSignature: string | null = null;
+  let convertingSignature = false;
+  const signatureHtml = $derived(editing?.signatureMode === 'html' ? sanitizeSignature(editing.signature ?? '') : '');
+  const signaturePreview = $derived(signaturePreviewHtml(signatureHtml));
 
   let autostart = $state(false);
   let autoReplyFor = $state<Account | null>(null);
@@ -140,10 +144,40 @@
 
   const reauth = (a: Account) => health.signIn(a);
 
+  function editIdentity(identity: Identity) {
+    originalSignature = identity.signature;
+    convertingSignature = false;
+    editing = { ...identity };
+  }
+
+  async function setSignatureMode(event: Event) {
+    if (!editing) return;
+    const checkbox = event.currentTarget as HTMLInputElement;
+    if (checkbox.checked) {
+      editing.signatureMode = 'html';
+      return;
+    }
+    const identity = editing;
+    checkbox.checked = true;
+    if (identity.signature?.trim() && !(await dialogs.confirm({
+      title: t('settings.signatures.convertTitle'),
+      message: t('settings.signatures.convertMessage'),
+    }))) return;
+    if (editing !== identity) return;
+    convertingSignature = true;
+    identity.signature = signaturePreview;
+    identity.signatureMode = 'visual';
+  }
+
   async function saveIdentity() {
     if (!editing) return;
     try {
-      await api.saveIdentity($state.snapshot(editing) as Identity);
+      const identity = $state.snapshot(editing) as Identity;
+      // Toggling the editor alone must not turn an imported Gmail signature into a local edit.
+      if (identity.signatureMode === 'html' && identity.signature !== originalSignature) {
+        identity.signature = signatureHtml || null;
+      }
+      await api.saveIdentity(identity);
       await mail.loadAccounts();
       editing = null;
       toasts.show(t('common.saved'), { kind: 'success' });
@@ -461,11 +495,11 @@
                 <b>{i.name} &lt;{i.email}&gt;</b>
                 <span class="acct-sub">{i.signature ? t('settings.signatures.hasSignature') : t('settings.signatures.noSignature')}{i.isDefault ? ` · ${t('settings.signatures.default')}` : ''}</span>
               </div>
-              <button class="btn sm" onclick={() => (editing = { ...i })}>{t('common.edit')}</button>
+              <button class="btn sm" onclick={() => editIdentity(i)}>{t('common.edit')}</button>
             </div>
           {/each}
         </div>
-        <button class="btn" onclick={() => (editing = { id: 0, accountId: mail.accounts[0]?.id ?? 0, name: mail.accounts[0]?.name ?? '', email: '', replyTo: null, signature: '', isDefault: false })}>
+        <button class="btn" onclick={() => editIdentity({ id: 0, accountId: mail.accounts[0]?.id ?? 0, name: mail.accounts[0]?.name ?? '', email: '', replyTo: null, signature: null, signatureMode: 'visual', isDefault: false })}>
           <Plus size={15} />{t('settings.signatures.addAlias')}
         </button>
         {#if editing}
@@ -483,11 +517,28 @@
               </div>
             {/if}
             <div><label class="label" for="id-rt">{t('settings.signatures.replyTo')}</label><input id="id-rt" class="input" bind:value={editing.replyTo} /></div>
-            <div>
+            <div class="signature-field">
               <span class="label">{t('settings.signatures.signature')}</span>
-              {#key editing.id}
-                <div class="rich"><Editor html={editing.signature ?? ''} onupdate={(h) => (editing!.signature = h)} showToolbar placeholder={t('settings.signatures.signaturePlaceholder')} /></div>
-              {/key}
+              <label class="signature-choice"><input type="checkbox" checked={editing.signatureMode === 'html'} onchange={setSignatureMode} />{t('settings.signatures.editHtml')}</label>
+              {#if editing.signatureMode === 'html'}
+                <label class="label" for="{uid}-signature-source">{t('settings.signatures.htmlSource')}</label>
+                <textarea id="{uid}-signature-source" class="input signature-source" rows="6" spellcheck="false" aria-describedby="{uid}-signature-help" bind:value={editing.signature}></textarea>
+                <p class="desc" id="{uid}-signature-help">{t('settings.signatures.htmlHelp')}</p>
+                {#if signaturePreview}
+                  <span class="label" id="{uid}-signature-preview">{t('settings.signatures.preview')}</span>
+                  <section class="signature-preview" aria-labelledby="{uid}-signature-preview">
+                    <div role="presentation" onclick={(e) => e.preventDefault()} onauxclick={(e) => e.preventDefault()}>{@html signaturePreview}</div>
+                  </section>
+                {/if}
+              {:else}
+                {#key editing.id}
+                  <div class="rich"><Editor html={editing.signature ?? ''} onupdate={(h) => (editing!.signature = h)} onready={(h) => {
+                    if (!convertingSignature) return;
+                    convertingSignature = false;
+                    editing!.signature = htmlToText(h).trim() ? h : null;
+                  }} showToolbar placeholder={t('settings.signatures.signaturePlaceholder')} /></div>
+                {/key}
+              {/if}
             </div>
             <div class="btns">
               {#if editing.id > 0 && !editing.isDefault}
@@ -903,6 +954,26 @@
     margin-top: 14px;
     border-radius: var(--r-lg);
     box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+  .signature-field {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .signature-choice {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .signature-source {
+    font-family: monospace;
+    resize: vertical;
+  }
+  .signature-preview {
+    overflow: auto;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
   }
   .two {
     display: grid;

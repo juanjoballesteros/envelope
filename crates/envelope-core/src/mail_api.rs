@@ -1318,8 +1318,10 @@ impl Engine {
                 );
             }
         }
+        // The frontend prepares HTML-source signatures with its fragment policy.
         if let Some(sig) = identity
-            .and_then(|i| i.signature.clone())
+            .filter(|i| i.signature_mode == crate::model::SignatureMode::Visual)
+            .and_then(|i| i.signature.as_deref())
             .filter(|s| !s.trim().is_empty())
         {
             draft.html = format!(

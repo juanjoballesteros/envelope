@@ -27,7 +27,7 @@ const SCHEMA: &str = concat!(
     include_str!("vips.sql"),
     include_str!("smime.sql")
 );
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 /// Steps from one schema version to the next, applied in order to older databases.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -86,6 +86,12 @@ const NEW_COLUMNS: &[(i64, &str, &str, &str)] = &[
     (13, "message_folders", "sender", "TEXT"),
     // How important the sender marked a message.
     (14, "messages", "importance", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        16,
+        "identities",
+        "signature_mode",
+        "TEXT NOT NULL DEFAULT 'visual' CHECK (signature_mode IN ('visual', 'html'))",
+    ),
 ];
 const MAX_READERS: usize = 6;
 
@@ -569,6 +575,39 @@ mod tests {
             })
             .unwrap();
         assert_eq!((version, columns), (SCHEMA_VERSION, added.len() as i64));
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn preserves_existing_signatures_when_adding_the_editing_mode() {
+        use crate::model::SignatureMode;
+
+        let path = std::env::temp_dir().join(format!("envelope-v15-{}.db", uuid::Uuid::new_v4()));
+        {
+            let db = Db::open(&path).unwrap();
+            db.write(|tx| {
+                tx.execute_batch(
+                    "ALTER TABLE identities DROP COLUMN signature_mode;
+                     INSERT INTO accounts (id, kind, provider, email, name, color, config, created_at)
+                       VALUES (1, 'imap', 'generic', 'me@example.com', 'Me', '#000', '{}', 0);
+                     INSERT INTO identities (id, account_id, name, email, signature)
+                       VALUES (1, 1, 'Me', 'me@example.com', '<b>Me</b>');
+                     PRAGMA user_version = 15;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        let mut identity = db.read(|c| misc::get_identity(c, 1)).unwrap();
+        assert_eq!(identity.signature.as_deref(), Some("<b>Me</b>"));
+        assert_eq!(identity.signature_mode, SignatureMode::Visual);
+        identity.signature_mode = SignatureMode::Html;
+        db.write(|tx| misc::upsert_identity(tx, &identity)).unwrap();
+        assert_eq!(db.read(|c| misc::get_identity(c, 1)).unwrap(), identity);
         drop(db);
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));

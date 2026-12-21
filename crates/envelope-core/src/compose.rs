@@ -337,6 +337,33 @@ mod tests {
     }
 
     #[test]
+    fn renders_an_html_signature_in_both_alternatives() {
+        let out = Outgoing {
+            from: Address::new(None, "alex@envelope.test"),
+            to: vec![Address::new(None, "elif@example.com")],
+            html: concat!(
+                "<p>Hello</p><div class=\"envelope-signature\" data-signature-mode=\"html\">",
+                "<table><tbody><tr><td style=\"color: #123456;\">Envelope Team</td></tr></tbody></table>",
+                "<img src=\"https://example.com/logo.png\" alt=\"Company logo\" width=\"120\">",
+                "</div>"
+            )
+            .into(),
+            ..Default::default()
+        };
+        let rendered = render(&out).unwrap();
+        let message = mail_parser::MessageParser::default()
+            .parse(&rendered.mime)
+            .unwrap();
+        let html = message.body_html(0).unwrap();
+        assert!(html.contains("<table>"));
+        assert!(html.contains("color: #123456;"));
+        assert!(html.contains("src=\"https://example.com/logo.png\" alt=\"Company logo\""));
+        let text = message.body_text(0).unwrap();
+        assert!(text.contains("Hello"));
+        assert!(text.contains("Envelope Team"));
+    }
+
+    #[test]
     fn pictures_in_the_text_become_inline_parts() {
         // A 1×1 PNG, as the editor writes a pasted or inserted picture.
         let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

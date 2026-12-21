@@ -27,7 +27,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || 
 const problems = [];
 /** A window of the demo, its problems reported; `clock` sets the time it starts at, `timezoneId` the computer's zone. */
 async function open(clock, { timezoneId } = {}) {
-  const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, timezoneId });
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId });
   p.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
   p.on('console', (m) => m.type() === 'error' && problems.push(`console error: ${m.text()}`));
   // The app asks in dialogs of its own; the browser's are bare windows in WebKitGTK.
@@ -197,6 +197,112 @@ await step('settings open and close', async () => {
   await visible('.window[role="dialog"]');
   await page.keyboard.press('Escape');
   await page.locator('.window[role="dialog"]').waitFor({ state: 'detached', timeout: 5000 });
+});
+
+await step('an HTML signature survives editing and reopening a draft and appears in replies', async () => {
+  const p = await open();
+  try {
+    const logo = 'https://logos.example.invalid/company.png';
+    let imageRequests = 0;
+    await p.route('**://logos.example.invalid/**', async (route) => {
+      imageRequests++;
+      await route.fulfill({ status: 204 });
+    });
+    await p.goto(url);
+    await p.locator('.sidebar .compose').waitFor({ timeout: 5000 });
+    await p.keyboard.press('Control+,');
+    const settings = p.getByRole('dialog', { name: 'Settings' });
+    await settings.locator('.tab', { hasText: 'Signatures' }).click();
+    const work = settings.locator('.acct', { hasText: 'alex@lumen.dev' });
+    await work.getByRole('button', { name: 'Edit' }).click();
+    const mode = settings.getByRole('checkbox', { name: 'Edit as HTML' });
+    const source = settings.getByRole('textbox', { name: 'HTML source' });
+    await mode.check();
+    await source.fill(`<table><tr><td style="color:#123456;position:absolute">Envelope Team</td></tr></table>
+      <img src="${logo}" alt="Company logo" width="120" srcset="https://logos.example.invalid/large.png 2x"
+        style="margin-right: 5px; vertical-align: middle; border-radius: 3px; max-width: calc(100% - 1px);
+          position: fixed; background-image: url(https://logos.example.invalid/background.png)">
+      <img src="http://logos.example.invalid/plain.png" alt="Insecure picture">`);
+    const preview = settings.getByRole('region', { name: 'Signature preview' });
+    const cell = preview.locator('td', { hasText: 'Envelope Team' });
+    await cell.waitFor({ timeout: 5000 });
+    const logoLabel = preview.getByText('[Company logo]', { exact: true });
+    await logoLabel.waitFor({ timeout: 5000 });
+    if (await logoLabel.evaluate((el) => el.style.marginRight) !== '5px') throw new Error('the preview lost the image spacing');
+    if (await preview.locator('img').count()) throw new Error('the preview rendered a remote image');
+    if (await cell.evaluate((el) => el.style.position || !el.style.color)) throw new Error('the preview kept the wrong styles');
+    await mode.click();
+    await p.getByText('Switch to the visual editor?', { exact: true }).waitFor({ timeout: 5000 });
+    await p.keyboard.press('Escape');
+    if (!(await mode.isChecked()) || !(await source.inputValue()).includes('<table>')) throw new Error('canceling conversion changed the signature');
+    await settings.getByRole('button', { name: 'Save', exact: true }).click();
+    await source.waitFor({ state: 'detached', timeout: 5000 });
+    await work.getByRole('button', { name: 'Edit' }).click();
+    if (!(await mode.isChecked())) throw new Error('the signature mode was not saved');
+    const savedSource = await source.inputValue();
+    if (!savedSource.includes(logo) || /srcset|Insecure picture/.test(savedSource)) throw new Error('the saved image attributes are wrong');
+    await p.keyboard.press('Escape');
+    await settings.waitFor({ state: 'detached', timeout: 5000 });
+
+    await p.locator('.sidebar .compose').click();
+    const composer = p.locator('.dock .composer');
+    const editor = composer.locator('.ProseMirror');
+    const signature = editor.locator('div.envelope-signature[data-signature-mode="html"]');
+    const from = composer.locator('.from select');
+    await from.selectOption({ index: 0 });
+    await signature.locator('td', { hasText: 'Envelope Team' }).waitFor({ timeout: 5000 });
+    await composer.locator('.subject input').fill('HTML signature draft');
+    await signature.locator('td').click();
+    await p.keyboard.type('Hello from Envelope.');
+    if (!(await editor.innerText()).startsWith('Hello from Envelope.') || await signature.count() !== 1) {
+      throw new Error('typing did not stay above the signature');
+    }
+    await from.selectOption({ index: 1 });
+    await signature.waitFor({ state: 'detached', timeout: 5000 });
+    await from.selectOption({ index: 0 });
+    if (await signature.count() !== 1) throw new Error('changing From did not restore one signature');
+    await composer.locator('.icon-btn[title^="Close"]').click();
+    await composer.waitFor({ state: 'detached', timeout: 5000 });
+    await p.locator('body').press('g');
+    await p.locator('body').press('d');
+    await p.locator('.row', { hasText: 'HTML signature draft' }).first().click();
+    await signature.locator('td', { hasText: 'Envelope Team' }).waitFor({ timeout: 5000 });
+    if (await editor.locator('p').first().innerText() !== 'Hello from Envelope.') throw new Error('the draft text did not survive');
+    if (!(await signature.innerText()).includes('[Company logo]') || await signature.locator('img').count()) {
+      throw new Error('the draft did not show the logo as alternative text');
+    }
+
+    await composer.locator('.chips input').first().fill('maya@northwind.design');
+    await p.keyboard.press('Enter');
+    await composer.locator('.send-main').click();
+    await composer.waitFor({ state: 'detached', timeout: 5000 });
+    await p.locator('.sidebar').getByRole('button', { name: 'Sent', exact: true }).first().click();
+    await p.locator('.row', { hasText: 'HTML signature draft' }).first().waitFor({ timeout: 10000 });
+    await p.locator('.row', { hasText: 'HTML signature draft' }).first().click();
+    const sentLogo = p.frameLocator('.reader iframe').first().locator(`img[data-blocked-src="${logo}"][alt="Company logo"][width="120"]`);
+    await sentLogo.waitFor({ state: 'attached', timeout: 5000 });
+    const styles = await sentLogo.evaluate(({ style }) => ({
+      margin: style.marginRight, alignment: style.verticalAlign, corners: style.borderRadius,
+      maxWidth: style.maxWidth, position: style.position, background: style.backgroundImage,
+    }));
+    if (styles.margin !== '5px' || styles.alignment !== 'middle' || styles.corners !== '3px' ||
+      styles.maxWidth !== 'calc(100% - 1px)' || styles.position || styles.background) {
+      throw new Error(`the sent image kept the wrong styles: ${JSON.stringify(styles)}`);
+    }
+
+    await p.locator('body').press('g');
+    await p.locator('body').press('i');
+    await p.locator('.row', { hasText: 'New onboarding flow' }).first().click();
+    await p.locator('.reader').getByRole('button', { name: 'Reply', exact: true }).last().click();
+    const reply = p.locator('.reader .composer.inline');
+    await reply.locator('.envelope-signature td', { hasText: 'Envelope Team' }).waitFor({ timeout: 5000 });
+    await reply.locator('.quote-toggle').click();
+    await reply.locator('.quoted .envelope-quote').waitFor({ timeout: 5000 });
+    if (await reply.locator('.quoted .envelope-signature').count()) throw new Error('the new signature was put inside the quote');
+    if (imageRequests) throw new Error(`the signature made ${imageRequests} remote image requests`);
+  } finally {
+    await p.close();
+  }
 });
 
 await step('the interface switches language and back', async () => {
@@ -576,9 +682,8 @@ await step('a new message: writing goes above the signature, and From swaps the 
 
 await step('formatting: size, color, alignment, a picture, and clearing it', async () => {
   await w.locator('.dock .composer .icon-btn[title="Formatting"]').click();
-  await editor().locator('p').first().click();
-  await w.keyboard.press('Home');
-  await w.keyboard.press('Shift+End');
+  await editor().locator('p').first().click({ clickCount: 3, position: { x: 10, y: 8 } });
+  await w.waitForFunction(() => document.getSelection()?.toString().includes('Hello there.'), null, { timeout: 5000 });
   const tool = (name) => w.locator(`.dock .composer .toolbar button[aria-label="${name}"]`);
   await tool('Text size').click();
   await w.locator('.popover .menu-item', { hasText: 'Large' }).click();

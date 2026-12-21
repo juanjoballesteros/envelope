@@ -29,7 +29,8 @@ export function createMockApi(): Api {
   const fromVip = (m: T.MessageView) => vips.has(m.from?.email.toLowerCase() ?? '');
   let identities: T.Identity[] = data.accounts.map((a) => ({
     id: a.id, accountId: a.id, name: a.name, email: a.email, replyTo: null,
-    signature: a.id === 1 ? '<p>— Alex<br><span style="color:#888">Product Lead · Lumen</span></p>' : null, isDefault: true,
+    signature: a.id === 1 ? '<p>— Alex<br><span style="color:#888">Product Lead · Lumen</span></p>' : null,
+    signatureMode: 'visual', isDefault: true,
   }));
 
   let aiSettings: T.AiSettings = { enabled: true, provider: 'openrouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openrouter/auto', customInstructions: '', language: null };
@@ -850,7 +851,7 @@ export function createMockApi(): Api {
         cc: mode === 'replyAll' ? [...m.to, ...m.cc].filter((a) => a.email !== ident.email) : [],
         bcc: [],
         subject: `${fwd ? 'Fwd' : 'Re'}: ${m.subject.replace(/^(re|fwd):\s*/i, '')}`,
-        html: `<p></p>${ident.signature ? `<div class="envelope-signature">${ident.signature}</div>` : ''}${header}`,
+        html: `<p></p>${ident.signatureMode === 'visual' && ident.signature ? `<div class="envelope-signature">${ident.signature}</div>` : ''}${header}`,
         attachments: fwd ? m.attachments.map((a) => ({ filename: a.filename, mimeType: a.mimeType, size: a.size, attachmentId: a.id })) : [],
         replyToMessageId: messageId, mode,
       };

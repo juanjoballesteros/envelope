@@ -32,7 +32,7 @@ pub fn kv_set<T: Serialize>(tx: &Transaction<'_>, key: &str, value: &T) -> Resul
 
 pub fn list_identities(c: &Connection) -> Result<Vec<Identity>> {
     let mut st = c.prepare_cached(
-        "SELECT i.id, i.account_id, i.name, i.email, i.reply_to, i.signature, i.is_default
+        "SELECT i.id, i.account_id, i.name, i.email, i.reply_to, i.signature, i.is_default, i.signature_mode
          FROM identities i JOIN accounts a ON a.id = i.account_id
          ORDER BY a.sort_order, i.account_id, i.is_default DESC, i.sort_order, i.id",
     )?;
@@ -45,6 +45,11 @@ pub fn list_identities(c: &Connection) -> Result<Vec<Identity>> {
             reply_to: r.get(4)?,
             signature: r.get(5)?,
             is_default: r.get::<_, i64>(6)? != 0,
+            signature_mode: if r.get::<_, String>(7)? == "html" {
+                SignatureMode::Html
+            } else {
+                SignatureMode::Visual
+            },
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -58,6 +63,10 @@ pub fn get_identity(c: &Connection, id: i64) -> Result<Identity> {
 }
 
 pub fn upsert_identity(tx: &Transaction<'_>, identity: &Identity) -> Result<i64> {
+    let signature_mode = match identity.signature_mode {
+        SignatureMode::Visual => "visual",
+        SignatureMode::Html => "html",
+    };
     if identity.is_default {
         tx.execute(
             "UPDATE identities SET is_default = 0 WHERE account_id = ?",
@@ -66,12 +75,13 @@ pub fn upsert_identity(tx: &Transaction<'_>, identity: &Identity) -> Result<i64>
     }
     if identity.id > 0 {
         tx.execute(
-            "UPDATE identities SET name = ?, email = ?, reply_to = ?, signature = ?, is_default = ? WHERE id = ?",
+            "UPDATE identities SET name = ?, email = ?, reply_to = ?, signature = ?, signature_mode = ?, is_default = ? WHERE id = ?",
             params![
                 identity.name,
                 identity.email,
                 identity.reply_to,
                 identity.signature,
+                signature_mode,
                 identity.is_default as i64,
                 identity.id
             ],
@@ -79,13 +89,14 @@ pub fn upsert_identity(tx: &Transaction<'_>, identity: &Identity) -> Result<i64>
         Ok(identity.id)
     } else {
         tx.execute(
-            "INSERT INTO identities (account_id, name, email, reply_to, signature, is_default) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO identities (account_id, name, email, reply_to, signature, signature_mode, is_default) VALUES (?, ?, ?, ?, ?, ?, ?)",
             params![
                 identity.account_id,
                 identity.name,
                 identity.email,
                 identity.reply_to,
                 identity.signature,
+                signature_mode,
                 identity.is_default as i64
             ],
         )?;

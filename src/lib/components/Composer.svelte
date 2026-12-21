@@ -16,8 +16,9 @@
   import LaterPicker from './LaterPicker.svelte';
   import ComposerCrypto from './ComposerCrypto.svelte';
   import WindowControls from './WindowControls.svelte';
-  import { focusAboveSignature, replaceSignature } from './editor-signature';
-  import { sanitizeFragment } from '../utils/html';
+  import { focusAboveSignature, replaceSignature, signatureEditorHtml } from './editor-signature';
+  import { HTML_SIGNATURE, sanitizeFragment, signatureBlock } from '../utils/html';
+  import { signatureStart } from '../utils/compose';
   import type { Template } from '../stores/ui.svelte';
   import type { Editor as TipTap } from '@tiptap/core';
   import { ChevronDown, Clock, FileText, Maximize, Minimize, Minus, Paperclip, PopOut, Send, Sparkles, Trash, Type, X, File as FileIcon } from '../icons';
@@ -35,7 +36,12 @@
     return [html, ''];
   }
 
-  const initial = untrack(() => splitQuote(c.data.html));
+  const initial = untrack(() => {
+    const [editable, quote] = splitQuote(c.data.html);
+    const clean = restoreSignatures(editable);
+    if (clean !== editable) c.data.html = clean + quote;
+    return [clean, quote] as const;
+  });
   let body = $state(initial[0]);
   let quoted = $state(initial[1]);
   let showQuote = $state(false);
@@ -45,6 +51,19 @@
   let dragging = $state(false);
   let editorRef = $state<TipTap | null>(null);
   let tplMenu = $state<{ x: number; y: number } | null>(null);
+
+  /** A server or older draft can hand back HTML without going through Settings. */
+  function restoreSignatures(html: string): string {
+    if (!html.includes('data-signature-mode')) return html;
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    for (const old of template.content.querySelectorAll(HTML_SIGNATURE)) {
+      const clean = signatureBlock({ signature: old.innerHTML, signatureMode: 'html' });
+      if (clean) old.outerHTML = clean;
+      else old.remove();
+    }
+    return template.innerHTML;
+  }
 
   function insertTemplate(tpl: Template) {
     tplMenu = null;
@@ -138,21 +157,22 @@
 
   /** Sends from another address: its signature takes the old one's place, the text stays. */
   function setIdentity(i: Identity) {
-    const signature = compose.signatureOf({ identityId: i.id, accountId: i.accountId });
+    const signature = signatureBlock(i);
     c.data.identityId = i.id;
     c.data.accountId = i.accountId;
     // An address kept from a draft written elsewhere gives way to the identity (and its reply-to).
     c.data.from = null;
     if (editorRef && !editorRef.isDestroyed) {
       replaceSignature(editorRef, signature);
-      body = editorRef.getHTML();
+      body = signatureEditorHtml(editorRef);
     } else {
-      const doc = new DOMParser().parseFromString(`<body>${body}</body>`, 'text/html');
-      const old = doc.body.querySelector('.envelope-signature');
-      if (old && signature) old.innerHTML = signature;
+      const template = document.createElement('template');
+      template.innerHTML = body;
+      const old = template.content.querySelector('.envelope-signature');
+      if (old && signature) old.outerHTML = signature;
       else if (old) old.remove();
-      else if (signature) doc.body.insertAdjacentHTML('beforeend', `<div class="envelope-signature">${signature}</div>`);
-      body = doc.body.innerHTML;
+      else template.innerHTML += signature;
+      body = template.innerHTML;
       editorKey++;
     }
     changed();
@@ -202,12 +222,16 @@
       .map((p) => `<p>${p.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>')}</p>`)
       .join('');
     // Keep the signature below generated text.
-    const sigIndex = body.indexOf('envelope-signature');
-    if (replace || !body.replace(/<[^>]*>|\s/g, '')) body = html;
-    else body = html + body;
-    if (sigIndex >= 0 && replace) {
-      const sig = mail.identities.find((i) => i.id === c.data.identityId)?.signature;
-      if (sig) body += `<div class="envelope-signature">${sig}</div>`;
+    if (replace) {
+      const template = document.createElement('template');
+      template.innerHTML = body;
+      const signature = Array.from(template.content.children).find((el) => el.matches('.envelope-signature'));
+      body = html + (signature?.outerHTML ?? '');
+    } else {
+      const sig = signatureStart(body);
+      const written = sig < 0 ? body : body.slice(0, sig);
+      const signature = sig < 0 ? '' : body.slice(sig);
+      body = html + (written.replace(/<[^>]*>|\s/g, '') ? body : signature);
     }
     c.focus++;
     changed();

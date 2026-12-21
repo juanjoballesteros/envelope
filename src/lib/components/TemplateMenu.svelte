@@ -2,6 +2,7 @@
   import { ui, type Template } from '../stores/ui.svelte';
   import { toasts } from '../stores/toasts.svelte';
   import { htmlToText } from '../utils/html';
+  import { signatureStart } from '../utils/compose';
   import Popover from './Popover.svelte';
   import { FileText, Plus, Settings } from '../icons';
   import { t } from '../i18n';
@@ -34,7 +35,7 @@
   function save() {
     const n = name.trim();
     if (!n) return;
-    const sig = body.indexOf('<div class="envelope-signature">');
+    const sig = signatureStart(body);
     const html = sig >= 0 ? body.slice(0, sig) : body;
     const tpl: Template = { id: crypto.randomUUID(), name: n, subject, html };
     ui.set('templates', [...ui.settings.templates, tpl]);

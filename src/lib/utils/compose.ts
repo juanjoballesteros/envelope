@@ -11,13 +11,16 @@ export function sendable(email: string): boolean {
   return /^[^\s@]+@[^\s@]+$/.test(email.trim());
 }
 
+/** Either kind of signature closes the editable message. */
+export function signatureStart(html: string): number {
+  return html.search(/<div class="envelope-signature"(?: data-signature-mode="html")?>/i);
+}
+
 /** The editable part of a message, without quoted mail and the signature. */
 export function ownText(html: string): string {
   const cut = html.search(/<div class="envelope-(?:quote|forward)"|<blockquote\b|<div class="gmail_quote"|<div id="divRplyFwdMsg"/i);
-  const mine = cut >= 0 ? html.slice(0, cut) : html;
-  return mine
-    // The signature closes what was written.
-    .replace(/<div class="envelope-signature">[\s\S]*$/i, '')
+  const sig = signatureStart(html);
+  return html.slice(0, Math.min(cut < 0 ? html.length : cut, sig < 0 ? html.length : sig))
     .replace(/<(br|\/p|\/div|\/li|\/h[1-6])\b[^>]*>/gi, '\n')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
