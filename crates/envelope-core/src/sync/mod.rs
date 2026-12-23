@@ -7,6 +7,7 @@ pub mod graph;
 mod identities;
 pub mod imap;
 pub mod outbox;
+pub mod private_caldav;
 mod subscriptions;
 pub mod tasks;
 

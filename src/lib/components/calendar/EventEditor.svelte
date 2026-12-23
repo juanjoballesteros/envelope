@@ -22,6 +22,7 @@
   const input = st.input;
 
   let title: HTMLInputElement | undefined = $state();
+  let saving = $state(false);
   onMount(() => title?.focus());
 
   // Dates and times as typed: on the clocks of the event's zone (all-day dates are just dates).
@@ -145,8 +146,8 @@
     }
   }
 
-  async function save() {
-    if (repeatProblem) return;
+  async function save(sendInvites = sendsOnSave) {
+    if (repeatProblem || saving || missingOrganizer) return;
     collect();
     if (!input.allDay && input.end <= input.start) {
       input.end = input.start + 30 * 60_000;
@@ -157,7 +158,12 @@
       if (!s) return;
       scope = s;
     }
-    await cal.save(st, scope);
+    saving = true;
+    try {
+      await cal.save(st, scope, sendInvites);
+    } finally {
+      saving = false;
+    }
   }
 
   // What the editor opened with: closing it asks first once something was changed.
@@ -189,8 +195,16 @@
   // The meeting as currently entered, for the guests' availability.
   const slotStart = $derived(toMs(startDate, startTime));
   const slotEnd = $derived(toMs(endDate, endTime));
+  const selectedCalendar = $derived(cal.calendarById.get(input.calendarId));
+  const privateSource = $derived(cal.privateSourceById.get(selectedCalendar?.privateCaldavId ?? ''));
+  const privateGuests = $derived(st.eventId == null && !!privateSource
+    && input.attendees.some((attendee) => attendee.email.toLowerCase() !== privateSource.email?.toLowerCase()));
+  const missingOrganizer = $derived(privateGuests && !privateSource?.email);
+  const serverSends = $derived(privateGuests && !!selectedCalendar?.autoSchedules);
+  const sendsOnSave = $derived(privateGuests && !missingOrganizer && (serverSends || !!privateSource?.smtp));
   const organizer = $derived.by(() => {
-    const accountId = cal.calendarById.get(input.calendarId)?.accountId;
+    if (privateSource) return privateSource.email;
+    const accountId = selectedCalendar?.accountId;
     return mail.accounts.find((a) => a.id === accountId)?.email ?? mail.accounts[0]?.email ?? null;
   });
 
@@ -312,11 +326,27 @@
       </div>
     </div>
 
+    {#if privateGuests && privateSource}
+      <div class="invite-delivery">
+        {#if privateSource.email}<span>{t('calendar.private.sender', { email: privateSource.email })}</span>{/if}
+        {#if serverSends && !missingOrganizer}
+          <span>{t('calendar.private.serverSends')}</span>
+        {:else if !privateSource.smtp || missingOrganizer}
+          <button class="btn sm" onclick={() => (cal.configuringSmtp = privateSource?.id ?? null)}>{t('calendar.private.smtp')}</button>
+        {/if}
+      </div>
+    {/if}
     <footer>
       <label class="inline busy"><Toggle checked={!input.transparent} onchange={(v) => (input.transparent = !v)} /> {t('calendar.editor.showAsBusy')}</label>
       <span class="grow"></span>
       <button class="btn" onclick={close}>{t('common.cancel')}</button>
-      <button class="btn primary" disabled={!!repeatProblem} onclick={save}>{st.eventId == null ? t('calendar.editor.create') : t('common.save')}</button>
+      {#if privateGuests && sendsOnSave}
+        <button class="btn" disabled={!!repeatProblem || saving} onclick={() => save(false)}>{t('calendar.private.saveWithoutSending')}</button>
+      {/if}
+      <button class="btn primary" disabled={!!repeatProblem || saving || missingOrganizer} onclick={() => save()}>
+        {t(sendsOnSave ? 'calendar.private.saveAndSend' : privateGuests ? 'calendar.private.saveWithoutSending'
+          : st.eventId == null ? 'calendar.editor.create' : 'common.save')}
+      </button>
     </footer>
   </div>
 </div>
@@ -336,6 +366,7 @@
 {/if}
 
 <style>
+  .invite-delivery { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 16px 8px; color: var(--text-2); }
   .backdrop {
     position: fixed;
     inset: 0;

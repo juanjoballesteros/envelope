@@ -41,6 +41,7 @@
   let collapsedAccounts = $state<Record<number, boolean>>({});
   let outboxAt = $state<{ x: number; y: number } | null>(null);
   const pending = $derived(mail.outbox.filter((i) => i.state !== 'sent'));
+  const outboxNeedsAttention = $derived(pending.some((i) => i.state === 'failed' || i.state === 'uncertain'));
   let dragOver = $state<number | null>(null);
   /** The folder being dragged onto another to nest it. */
   let draggedFolder = $state<Folder | null>(null);
@@ -490,14 +491,14 @@
       {#if pending.length}
         <button
           class="item"
-          class:alert={pending.some((i) => i.state === 'failed')}
+          class:alert={outboxNeedsAttention}
           onclick={(e) => {
             const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
             outboxAt = { x: r.right + 6, y: r.top };
           }}
         >
           <!-- A message waiting for the server again (it keeps the reason) is not one scheduled for later. -->
-          {#if pending.some((i) => i.state === 'failed')}<AlertCircle size={16} />{:else if pending.some((i) => i.state === 'queued' && i.error != null)}<WifiOff size={16} />{:else}<Clock size={16} />{/if}
+          {#if outboxNeedsAttention}<AlertCircle size={16} />{:else if pending.some((i) => i.state === 'queued' && i.error != null)}<WifiOff size={16} />{:else}<Clock size={16} />{/if}
           <span class="name">{pending.every((i) => i.state === 'queued' && i.error == null && i.sendAt > Date.now() + 60_000) ? t('mailbox.scheduled') : t('mailbox.outbox')}</span>
           <span class="count">{pending.length}</span>
         </button>

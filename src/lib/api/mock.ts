@@ -19,6 +19,12 @@ export function createMockApi(): Api {
   todo.onSettled((listId) => tasksChanged([listId]));
   const threads = data.threads;
   const messages = data.messages;
+  const privateCaldavSources: T.PrivateCaldav[] = [];
+  const privateInvitations = new Map<number, T.CalendarInvitationStatus>();
+  const privateCalendarChoices = (url: string): T.PrivateCalendarChoice[] => [
+    { href: new URL('./personal/', url).href, name: 'Private calendar', readOnly: false },
+    { href: new URL('./shared/', url).href, name: 'Shared calendar', readOnly: true },
+  ];
   let autostart = false;
   const autoReplies = new Map<number, T.AutoReply>();
   let outboxSeq = 1;
@@ -1136,11 +1142,66 @@ export function createMockApi(): Api {
         if (i >= 0) cal.calendars.splice(i, 1);
         emit({ type: 'calendarChanged', calendarIds: [id] });
       },
+      privateSources: async () => structuredClone(privateCaldavSources),
+      privateDiscover: async (url) => {
+        if (new URL(url).protocol !== 'https:') throw new Error('Enter an HTTPS CalDAV URL');
+        return privateCalendarChoices(url);
+      },
+      privateAdd: async (url, username, _password, selected) => {
+        let source = privateCaldavSources.find((s) => s.url === url && s.username === username);
+        if (!source) {
+          source = { id: crypto.randomUUID(), url, username, email: username.includes('@') ? username : null, smtp: null };
+          privateCaldavSources.push(source);
+        }
+        const ids: number[] = [];
+        for (const choice of privateCalendarChoices(url)) {
+          if (!selected.includes(choice.href) || cal.calendars.some((c) => c.privateCaldavId === source.id && c.name === choice.name)) continue;
+          const id = Math.max(...cal.calendars.map((c) => c.id)) + 1;
+          cal.calendars.push({ id, name: choice.name, privateCaldavId: source.id, accountId: null,
+            kind: 'caldav', color: '#3e72d8', readOnly: choice.readOnly, isDefault: false, visible: true });
+          ids.push(id);
+        }
+        if (!ids.length) throw new Error('You are already subscribed to these calendars');
+        emit({ type: 'calendarChanged', calendarIds: ids });
+        return source.id;
+      },
+      privateRefresh: async () => {},
+      privatePassword: async () => {},
+      privateDisconnect: async (id) => {
+        const sourceIndex = privateCaldavSources.findIndex((s) => s.id === id);
+        if (sourceIndex < 0) return;
+        const ids = cal.calendars.filter((c) => c.privateCaldavId === id).map((c) => c.id);
+        for (const calendarId of ids) cal.removePrivateCalendar(calendarId);
+        privateCaldavSources.splice(sourceIndex, 1);
+        emit({ type: 'calendarChanged', calendarIds: ids });
+      },
+      privateSmtp: async (id, config, _password, email) => {
+        const source = privateCaldavSources.find((s) => s.id === id);
+        if (source) {
+          source.smtp = structuredClone(config);
+          source.email = email || null;
+        }
+      },
+      privateRetry: async (eventId) => {
+        privateInvitations.set(eventId, { state: 'sent', error: null });
+      },
       occurrences: async (from, to) => cal.occurrences(from, to),
       birthdays: async () => people.contacts.filter((c) => c.birthday).map((c) => ({ contactId: c.id!, name: c.name, date: c.birthday! })),
-      detail: async (eventId, rid) => cal.detail(eventId, rid),
-      create: async (input) => {
+      detail: async (eventId, rid) => {
+        const detail = cal.detail(eventId, rid);
+        const source = privateCaldavSources.find((s) => s.id === detail.calendar.privateCaldavId);
+        if (source) {
+          detail.myEmail = source.email;
+          if (detail.event.attendees.length && source.email) detail.event.organizer = { email: source.email, name: null };
+          detail.invitation = privateInvitations.get(eventId);
+        }
+        return detail;
+      },
+      create: async (input, sendInvites) => {
         const id = cal.create(input);
+        if (sendInvites && cal.calendars.find((c) => c.id === input.calendarId)?.privateCaldavId && input.attendees.length) {
+          privateInvitations.set(id, { state: 'sent', error: null });
+        }
         emit({ type: 'calendarChanged', calendarIds: [input.calendarId] });
         return id;
       },

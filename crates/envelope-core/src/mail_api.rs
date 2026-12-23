@@ -1118,6 +1118,10 @@ impl Engine {
 
     /// Cancels a queued message (undo send), returning its draft id.
     pub fn cancel_send(&self, outbox_id: i64) -> Result<Option<i64>> {
+        if outbox_id < 0 {
+            self.discard_private_outbox(outbox_id)?;
+            return Ok(None);
+        }
         let row = self.db.write(|tx| {
             let row = misc::outbox_get(tx, outbox_id)?;
             match &row {
@@ -1135,6 +1139,9 @@ impl Engine {
     }
 
     pub fn retry_send(&self, outbox_id: i64) -> Result<()> {
+        if outbox_id < 0 {
+            return self.retry_private_outbox(outbox_id);
+        }
         self.db
             .write(|tx| misc::outbox_reschedule(tx, outbox_id, now_ms()))?;
         self.outbox_wake.notify_one();
@@ -1143,7 +1150,11 @@ impl Engine {
     }
 
     pub fn outbox(&self) -> Result<Vec<OutboxItem>> {
-        self.db.read(misc::outbox_list)
+        self.db.read(|db| {
+            let mut items = misc::outbox_list(db)?;
+            items.extend(crate::sync::private_caldav::list_private_outbox(db)?);
+            Ok(items)
+        })
     }
 
     /// Prefills a reply / reply-all / forward. The header above the quoted

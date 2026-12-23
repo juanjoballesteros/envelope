@@ -71,6 +71,9 @@ pub struct Inner {
     folders_dirty: Mutex<std::collections::HashSet<i64>>,
     pub(crate) outbox_wake: Notify,
     pub(crate) calendar_wake: Notify,
+    pub(crate) private_caldav_lock: tokio::sync::Mutex<()>,
+    pub(crate) private_caldav_wake: Notify,
+    pub(crate) private_invites_wake: Notify,
     /// Wakes the contacts sync (local edits, account changes, manual sync).
     pub(crate) contacts_wake: Notify,
     /// Wakes the contact photo worker.
@@ -125,6 +128,9 @@ impl Engine {
                 folders_dirty: Mutex::new(Default::default()),
                 outbox_wake: Notify::new(),
                 calendar_wake: Notify::new(),
+                private_caldav_lock: tokio::sync::Mutex::new(()),
+                private_caldav_wake: Notify::new(),
+                private_invites_wake: Notify::new(),
                 contacts_wake: Notify::new(),
                 photos_wake: Notify::new(),
                 tasks_wake: Notify::new(),
@@ -142,6 +148,8 @@ impl Engine {
         }
         crate::sync::outbox::spawn_scheduler(engine.clone());
         crate::sync::calendar::spawn_scheduler(engine.clone());
+        crate::sync::private_caldav::spawn_sync(engine.clone());
+        crate::sync::private_caldav::spawn_invites(engine.clone());
         crate::sync::contacts::spawn_scheduler(engine.clone());
         crate::sync::tasks::spawn_scheduler(engine.clone());
         crate::sync::spawn_housekeeping(engine.clone());

@@ -14,6 +14,7 @@
   import { autoReplies } from './lib/stores/autoReplies.svelte';
   import FileViewer from './lib/components/FileViewer.svelte';
   import SubscribeDialog from './lib/components/calendar/SubscribeDialog.svelte';
+  import PrivateCaldavSmtp from './lib/components/calendar/PrivateCaldavSmtp.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import ThreadList from './lib/components/ThreadList.svelte';
   import Reader from './lib/components/Reader.svelte';
@@ -127,11 +128,15 @@
       updates.start();
       await ai.load();
       booted = true;
-      cal.init();
+      const calendarReady = cal.init();
       tasks.init();
       // Whether any account is sending automatic replies; not urgent.
       setTimeout(() => autoReplies.refresh(mail.accounts), 4000);
-      if (mail.accounts.length === 0) ui.open('onboarding');
+      if (mail.accounts.length === 0) {
+        await calendarReady;
+        if (cal.privateSources.length) ui.view = 'calendar';
+        else ui.open('onboarding');
+      }
       // Not an animation frame: the window is still hidden, and hidden views
       // get none, so the window would never be shown.
       await tick();
@@ -595,11 +600,22 @@
 {#if ui.overlay === 'palette'}<CommandPalette {reader} />{/if}
 {#if ui.overlay === 'shortcuts'}<ShortcutsHelp />{/if}
 {#if ui.overlay === 'settings'}<Settings />{/if}
-{#if ui.overlay === 'onboarding' || ui.overlay === 'addAccount'}<Onboarding first={ui.overlay === 'onboarding'} />{/if}
+{#if ui.overlay === 'onboarding' || ui.overlay === 'addAccount'}
+  <Onboarding first={ui.overlay === 'onboarding'} onCalendar={ui.overlay === 'onboarding' ? () => (cal.subscribing = '') : undefined} />
+{/if}
 {#if ui.overlay === 'ask'}<AskAi />{/if}
 {#if ui.overlay === 'subscriptions'}<SubscriptionsDialog />{/if}
 {#if cal.editor}<EventEditor />{/if}
-{#if cal.subscribing !== null}<SubscribeDialog initial={cal.subscribing} onclose={() => (cal.subscribing = null)} />{/if}
+{#if cal.subscribing !== null}
+  <SubscribeDialog initial={cal.subscribing} privateInitially={ui.overlay === 'onboarding' && !cal.subscribing}
+    onclose={() => (cal.subscribing = null)} onPrivateAdded={() => {
+      if (ui.overlay === 'onboarding') { ui.close(); ui.view = 'calendar'; }
+    }} />
+{/if}
+{#if cal.configuringSmtp}
+  {@const source = cal.privateSourceById.get(cal.configuringSmtp)}
+  {#if source}<PrivateCaldavSmtp {source} onclose={() => (cal.configuringSmtp = null)} />{/if}
+{/if}
 {#if openedFiles.length}{#key openedFiles[0]}<FileViewer path={openedFiles[0]} onclose={() => (openedFiles = openedFiles.slice(1))} />{/key}{/if}
 {#if cal.scopeAsk}<ScopeDialog />{/if}
 {#if pgp.ask}<PassphraseDialog />{/if}

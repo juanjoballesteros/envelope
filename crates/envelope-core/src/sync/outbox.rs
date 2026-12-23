@@ -47,7 +47,7 @@ pub(crate) fn spawn_scheduler(engine: Engine) {
     });
 }
 
-async fn smtp_auth(
+pub(super) async fn smtp_auth(
     engine: &Engine,
     account: &mail::AccountRow,
     server: &ServerConfig,
@@ -163,24 +163,13 @@ async fn send_one(engine: &Engine, row: OutboxRow) {
 
 fn after_sent(engine: &Engine, row: &OutboxRow) -> Result<()> {
     let account = engine.account_row(row.account_id)?;
-    let save_copy = account.config.save_sent_copy.unwrap_or(
-        !AUTO_SAVES_SENT.contains(&account.provider.as_str()) && account.kind == AccountKind::Imap,
-    );
+    let save_copy = saves_sent_copy(&account);
     let mut discarded = None;
     let mut changed = std::collections::BTreeSet::new();
     engine.db.write(|tx| {
         if save_copy {
             // The draft goes below; its id may be given to a new one.
-            tx.execute(
-                "UPDATE outbox SET state = 'sent', draft_id = NULL WHERE id = ?",
-                [row.id],
-            )?;
-            misc::queue_op(
-                tx,
-                row.account_id,
-                &PendingOp::AppendSent { outbox_id: row.id },
-                0,
-            )?;
+            queue_sent_copy(tx, row.account_id, row.id)?;
         } else {
             misc::outbox_delete(tx, row.id)?;
         }
@@ -228,6 +217,25 @@ fn after_sent(engine: &Engine, row: &OutboxRow) -> Result<()> {
         }
         engine.wake(draft.account_id);
     }
+    Ok(())
+}
+
+pub(super) fn saves_sent_copy(account: &mail::AccountRow) -> bool {
+    account.config.save_sent_copy.unwrap_or(
+        !AUTO_SAVES_SENT.contains(&account.provider.as_str()) && account.kind == AccountKind::Imap,
+    )
+}
+
+pub(super) fn queue_sent_copy(
+    tx: &rusqlite::Transaction<'_>,
+    account_id: i64,
+    outbox_id: i64,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE outbox SET state = 'sent', draft_id = NULL WHERE id = ?",
+        [outbox_id],
+    )?;
+    misc::queue_op(tx, account_id, &PendingOp::AppendSent { outbox_id }, 0)?;
     Ok(())
 }
 

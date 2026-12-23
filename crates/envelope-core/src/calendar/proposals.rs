@@ -221,7 +221,7 @@ impl Engine {
             .organizer
             .clone()
             .ok_or_else(|| Error::Invalid("The invitation names no organizer".into()))?;
-        let existing = self.db.read(|c| cdb::rows_by_uid(c, &event.uid))?;
+        let existing = self.db.read(|c| cdb::mail_invitation_rows(c, &event.uid))?;
         let copy = own_copy(&existing, occurrence_ms(&itip, event));
         let calendar = match copy {
             Some(row) => Some(self.db.read(|c| cdb::get_calendar(c, row.calendar_id))?),
@@ -406,7 +406,7 @@ impl Engine {
         rid: Option<&EventTime>,
         rid_ms: Option<i64>,
     ) -> Result<Option<Target>> {
-        let rows = self.db.read(|c| cdb::rows_by_uid(c, uid))?;
+        let rows = self.db.read(|c| cdb::mail_invitation_rows(c, uid))?;
         let calendars: HashMap<i64, CalendarRow> = self
             .db
             .read(cdb::list_calendars)?

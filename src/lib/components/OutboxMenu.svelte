@@ -2,11 +2,12 @@
   import { api } from '../api';
   import type { OutboxItem } from '../api';
   import { compose } from '../stores/compose.svelte';
+  import { dialogs } from '../stores/dialogs.svelte';
   import { mail } from '../stores/mail.svelte';
   import { errorMessage, toasts } from '../stores/toasts.svelte';
   import { dateFormat, displayName, timeOf } from '../utils/format';
   import Popover from './Popover.svelte';
-  import { AlertCircle, Clock, Pen, Send, Spinner, WifiOff } from '../icons';
+  import { AlertCircle, Clock, Pen, Send, Spinner, Trash, WifiOff } from '../icons';
   import { t } from '../i18n';
 
   let { x, y, onclose }: { x: number; y: number; onclose: () => void } = $props();
@@ -15,6 +16,7 @@
 
   /** Queued again after it could not reach the server (the reason is kept for it). */
   const waiting = (i: OutboxItem) => i.state === 'queued' && i.error != null;
+  const failed = (i: OutboxItem) => i.state === 'failed' || i.state === 'uncertain';
 
   function when(i: OutboxItem): string {
     const d = new Date(i.sendAt);
@@ -27,16 +29,21 @@
       const draftId = await api.cancelSend(i.id);
       onclose();
       if (draftId != null) compose.openDraft(draftId);
-      else toasts.show(t('outbox.alreadySent'));
+      else if (i.id > 0) toasts.show(t('outbox.alreadySent'));
     } catch (e) {
       toasts.error(errorMessage(e));
     }
   }
 
   async function sendNow(i: OutboxItem) {
+    if (i.state === 'uncertain' && !await dialogs.confirm({
+      title: t('outbox.tryAgain'),
+      message: t('calendar.private.uncertain'),
+      confirmLabel: t('outbox.tryAgain'),
+    })) return;
     try {
       await api.retrySend(i.id);
-      toasts.show(i.state === 'failed' ? t('outbox.retrying') : t('outbox.sendingNow'));
+      toasts.show(failed(i) ? t('outbox.retrying') : t('outbox.sendingNow'));
     } catch (e) {
       toasts.error(errorMessage(e));
     }
@@ -47,21 +54,21 @@
   <div class="menu-label">{t('mailbox.outbox')}</div>
   {#each items as i (i.id)}
     {@const recipients = i.to.map((a) => displayName(a)).join(', ')}
-    <div class="item" class:failed={i.state === 'failed'}>
+    <div class="item" class:failed={failed(i)}>
       <span class="ico">
-        {#if i.state === 'failed'}<AlertCircle size={16} />{:else if i.state === 'sending'}<span class="spin"><Spinner size={15} /></span>{:else if waiting(i)}<WifiOff size={16} />{:else}<Clock size={16} />{/if}
+        {#if failed(i)}<AlertCircle size={16} />{:else if i.state === 'sending'}<span class="spin"><Spinner size={15} /></span>{:else if waiting(i)}<WifiOff size={16} />{:else}<Clock size={16} />{/if}
       </span>
       <div class="txt">
         <b class="truncate">{i.subject || t('common.noSubject')}</b>
         <span class="truncate">{recipients ? t('outbox.toRecipients', { recipients }) : t('outbox.toNobody')}</span>
         <span class="state truncate" title={waiting(i) ? (i.error ?? undefined) : undefined}>
-          {#if i.state === 'failed'}{i.error != null ? t('outbox.notSent', { error: i.error }) : t('outbox.notSentUnknown')}{:else if i.state === 'sending'}{t('outbox.sending')}{:else if waiting(i)}{t('outbox.waiting', { when: when(i) })}{:else}{t('outbox.scheduledFor', { when: when(i) })}{/if}
+          {#if i.state === 'uncertain'}{t('calendar.private.uncertain')}{:else if i.state === 'failed'}{i.error != null ? t('outbox.notSent', { error: i.error }) : t('outbox.notSentUnknown')}{:else if i.state === 'sending'}{t('outbox.sending')}{:else if waiting(i)}{t('outbox.waiting', { when: when(i) })}{:else}{t('outbox.scheduledFor', { when: when(i) })}{/if}
         </span>
       </div>
       {#if i.state !== 'sending'}
         <div class="acts">
-          <button class="icon-btn sm" title={i.state === 'failed' ? t('outbox.tryAgain') : t('outbox.sendNow')} onclick={() => sendNow(i)}><Send size={14} /></button>
-          <button class="icon-btn sm" title={t('outbox.editBackToDrafts')} onclick={() => edit(i)}><Pen size={14} /></button>
+          <button class="icon-btn sm" title={failed(i) ? t('outbox.tryAgain') : t('outbox.sendNow')} onclick={() => sendNow(i)}><Send size={14} /></button>
+          <button class="icon-btn sm" title={t(i.id < 0 ? 'common.delete' : 'outbox.editBackToDrafts')} onclick={() => edit(i)}>{#if i.id < 0}<Trash size={14} />{:else}<Pen size={14} />{/if}</button>
         </div>
       {/if}
     </div>

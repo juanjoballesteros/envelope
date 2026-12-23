@@ -16,7 +16,7 @@ use crate::engine::Engine;
 use crate::error::{Error, Result};
 use crate::model::{AccountKind, AuthMethod, EngineEvent};
 
-fn dav_err(e: envelope_dav::DavError) -> Error {
+pub(super) fn dav_err(e: envelope_dav::DavError) -> Error {
     if e.is_transient() {
         Error::Network(e.to_string())
     } else if matches!(e, envelope_dav::DavError::Unauthorized) {
@@ -226,7 +226,7 @@ async fn caldav_sync(engine: &Engine, account: &AccountRow) -> Result<()> {
     Ok(())
 }
 
-async fn caldav_sync_calendar(
+pub(super) async fn caldav_sync_calendar(
     engine: &Engine,
     client: &envelope_dav::DavClient,
     row: &CalendarRow,
@@ -332,6 +332,18 @@ fn store_ics(
     etag: Option<&str>,
     data: &str,
 ) -> Result<()> {
+    engine
+        .db
+        .write(|tx| store_ics_in(tx, calendar_id, href, etag, data))
+}
+
+pub(super) fn store_ics_in(
+    tx: &rusqlite::Transaction<'_>,
+    calendar_id: i64,
+    href: &str,
+    etag: Option<&str>,
+    data: &str,
+) -> Result<()> {
     let parsed = match envelope_ical::parse_calendar(data) {
         Ok(p) => p,
         Err(e) => {
@@ -339,11 +351,10 @@ fn store_ics(
             return Ok(());
         }
     };
-    engine
-        .db
-        .write(|tx| cdb::delete_by_remote(tx, calendar_id, href).map(|_| ()))?;
+    cdb::delete_by_remote(tx, calendar_id, href)?;
     for event in &parsed.events {
-        engine.store_event(
+        crate::calendar::store_event_in(
+            tx,
             calendar_id,
             event,
             Some(href),
@@ -598,6 +609,16 @@ fn account_of(engine: &Engine, cal: &CalendarRow) -> Result<AccountRow> {
     engine.account_row(id)
 }
 
+async fn calendar_dav_client(
+    engine: &Engine,
+    cal: &CalendarRow,
+) -> Result<envelope_dav::DavClient> {
+    if let Some(id) = &cal.private_caldav_id {
+        return super::private_caldav::connected_client(engine, id).await;
+    }
+    dav_client(engine, &account_of(engine, cal)?).await
+}
+
 /// Creates an event on the server (or locally) and stores it.
 pub(crate) async fn write_create(
     engine: &Engine,
@@ -608,6 +629,9 @@ pub(crate) async fn write_create(
     match cal.kind.as_str() {
         "local" | "subscription" => {
             engine.store_event(cal.id, event, None, None, None, None, false)
+        }
+        "caldav" if cal.private_caldav_id.is_some() => {
+            super::private_caldav::create_event(engine, cal, event, false).await
         }
         "caldav" => {
             let account = account_of(engine, cal)?;
@@ -759,6 +783,9 @@ pub(crate) async fn write_update(
         let rid = rid.clone().unwrap_or_else(|| row.event.start.clone());
         // End the old series before this occurrence and start a new one.
         let mut master = row.event.clone();
+        if cal.private_caldav_id.is_some() {
+            master.sequence += 1;
+        }
         if let Some(rule) = &master.rrule {
             master.rrule = Some(rrule_with_until(rule, &until_before(&rid)));
         }
@@ -768,7 +795,11 @@ pub(crate) async fn write_update(
         let mut event = engine.event_from_input(&fresh, None, cal)?;
         event.attendees = row.event.attendees.clone();
         event.organizer = row.event.organizer.clone();
-        write_create(engine, cal, &event, false).await?;
+        if cal.private_caldav_id.is_some() {
+            super::private_caldav::create_after_split(engine, cal, row, &event).await?;
+        } else {
+            write_create(engine, cal, &event, false).await?;
+        }
         return Ok(());
     }
 
@@ -935,8 +966,7 @@ async fn replace_master(
             engine.store_event(cal.id, event, None, None, None, None, false)?;
         }
         "caldav" => {
-            let account = account_of(engine, cal)?;
-            let client = dav_client(engine, &account).await?;
+            let client = calendar_dav_client(engine, cal).await?;
             let href = row
                 .remote_id
                 .clone()
@@ -953,14 +983,24 @@ async fn replace_master(
                 .clone()
                 .map(envelope_dav::Precondition::IfMatch)
                 .unwrap_or_default();
+            if cal.private_caldav_id.is_some() {
+                return super::private_caldav::write_change(
+                    engine, cal, &client, row, &href, ics, cond, event, None,
+                )
+                .await;
+            }
             let etag = client.put(&href, &ics, cond).await.map_err(dav_err)?;
-            if !event.attendees.is_empty()
-                && event
+            if let Some(account_id) = cal.account_id
+                && !event.attendees.is_empty()
+            {
+                let account = engine.account_row(account_id)?;
+                if event
                     .organizer
                     .as_ref()
                     .is_some_and(|o| o.email.eq_ignore_ascii_case(&account.email))
-            {
-                send_itip(engine, &account, event, "REQUEST").await?;
+                {
+                    send_itip(engine, &account, event, "REQUEST").await?;
+                }
             }
             store_ics(engine, cal.id, &href, etag.as_deref(), &ics)?;
         }
@@ -1122,6 +1162,9 @@ pub(crate) async fn write_delete(
         (_, EditScope::Following) => {
             let rid = rid.expect("series");
             let mut master = row.event.clone();
+            if cal.private_caldav_id.is_some() {
+                master.sequence += 1;
+            }
             if let Some(rule) = &master.rrule {
                 master.rrule = Some(rrule_with_until(rule, &until_before(&rid)));
             }
@@ -1151,8 +1194,7 @@ pub(crate) async fn write_delete(
         }
         ("caldav", EditScope::This) => {
             let rid = rid.expect("series");
-            let account = account_of(engine, cal)?;
-            let client = dav_client(engine, &account).await?;
+            let client = calendar_dav_client(engine, cal).await?;
             let href = row
                 .remote_id
                 .clone()
@@ -1165,27 +1207,49 @@ pub(crate) async fn write_delete(
                 .clone()
                 .map(envelope_dav::Precondition::IfMatch)
                 .unwrap_or_default();
+            if cal.private_caldav_id.is_some() {
+                return super::private_caldav::write_change(
+                    engine,
+                    cal,
+                    &client,
+                    row,
+                    &href,
+                    ics,
+                    cond,
+                    &row.event,
+                    Some(&rid),
+                )
+                .await;
+            }
             let etag = client.put(&href, &ics, cond).await.map_err(dav_err)?;
             store_ics(engine, cal.id, &href, etag.as_deref(), &ics)?;
         }
         ("caldav", _) => {
-            let account = account_of(engine, cal)?;
-            let client = dav_client(engine, &account).await?;
+            let client = calendar_dav_client(engine, cal).await?;
             let href = row
                 .remote_id
                 .clone()
                 .ok_or_else(|| Error::Invalid("event has no server copy".into()))?;
-            let organizer_is_me = row
-                .event
-                .organizer
-                .as_ref()
-                .is_some_and(|o| o.email.eq_ignore_ascii_case(&account.email));
+            if cal.private_caldav_id.is_some() {
+                return super::private_caldav::delete_resource(engine, cal, &client, row, &href)
+                    .await;
+            }
             client
                 .delete(&href, row.etag.as_deref())
                 .await
                 .map_err(dav_err)?;
-            if organizer_is_me && !row.event.attendees.is_empty() {
-                send_itip(engine, &account, &row.event, "CANCEL").await?;
+            if let Some(account_id) = cal.account_id
+                && !row.event.attendees.is_empty()
+            {
+                let account = engine.account_row(account_id)?;
+                if row
+                    .event
+                    .organizer
+                    .as_ref()
+                    .is_some_and(|o| o.email.eq_ignore_ascii_case(&account.email))
+                {
+                    send_itip(engine, &account, &row.event, "CANCEL").await?;
+                }
             }
             engine
                 .db
@@ -1372,19 +1436,33 @@ async fn send_itip(
     event: &envelope_ical::Event,
     method: &str,
 ) -> Result<()> {
+    if let Some(out) = invitation_message(&account.email, Some(&account.name), event, method, None)?
+    {
+        queue_mail(engine, account.id, out).await?;
+    }
+    Ok(())
+}
+
+pub(super) fn invitation_message(
+    email: &str,
+    name: Option<&str>,
+    event: &envelope_ical::Event,
+    method: &str,
+    recurrence_id: Option<&EventTime>,
+) -> Result<Option<crate::compose::Outgoing>> {
     let ics = match method {
-        "CANCEL" => envelope_ical::build_cancel(event, None),
+        "CANCEL" => envelope_ical::build_cancel(event, recurrence_id),
         _ => envelope_ical::build_request(std::slice::from_ref(event)),
     }
     .map_err(|e| Error::Other(e.to_string()))?;
     let recipients: Vec<crate::model::Address> = event
         .attendees
         .iter()
-        .filter(|a| !a.email.eq_ignore_ascii_case(&account.email))
+        .filter(|a| !a.email.eq_ignore_ascii_case(email))
         .map(|a| crate::model::Address::new(a.name.clone(), a.email.clone()))
         .collect();
     if recipients.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let when = chrono::DateTime::from_timestamp_millis(to_ms(&event.start))
         .map(|d| {
@@ -1399,7 +1477,7 @@ async fn send_itip(
         "Invitation"
     };
     let out = crate::compose::Outgoing {
-        from: crate::model::Address::new(Some(account.name.clone()), account.email.clone()),
+        from: crate::model::Address::new(name.map(str::to_owned), email),
         to: recipients,
         subject: format!("{verb}: {} @ {when}", event.summary),
         html: format!(
@@ -1415,7 +1493,7 @@ async fn send_itip(
         calendar: Some((method.to_string(), ics)),
         ..Default::default()
     };
-    queue_mail(engine, account.id, out).await
+    Ok(Some(out))
 }
 
 pub(crate) async fn send_reply(

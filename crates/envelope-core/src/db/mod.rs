@@ -25,9 +25,10 @@ const SCHEMA: &str = concat!(
     include_str!("crypto.sql"),
     include_str!("tasks.sql"),
     include_str!("vips.sql"),
-    include_str!("smime.sql")
+    include_str!("smime.sql"),
+    include_str!("private_caldav.sql")
 );
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 19;
 
 /// Steps from one schema version to the next, applied in order to older databases.
 const MIGRATIONS: &[(i64, &str)] = &[
@@ -65,6 +66,8 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("vips.sql")),
     // S/MIME certificates.
     (12, include_str!("smime.sql")),
+    // Some profiles already reported version 16 without the private CalDAV schema.
+    (17, include_str!("private_caldav.sql")),
 ];
 
 /// Columns added to existing tables: (version, table, column, declaration).
@@ -86,6 +89,18 @@ const NEW_COLUMNS: &[(i64, &str, &str, &str)] = &[
     (13, "message_folders", "sender", "TEXT"),
     // How important the sender marked a message.
     (14, "messages", "importance", "INTEGER NOT NULL DEFAULT 0"),
+    (
+        17,
+        "calendars",
+        "private_caldav_id",
+        "TEXT REFERENCES private_caldav(id) ON DELETE CASCADE",
+    ),
+    (
+        17,
+        "calendars",
+        "auto_schedules",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
 ];
 const MAX_READERS: usize = 6;
 
@@ -256,7 +271,55 @@ fn migrate(conn: &Connection) -> Result<()> {
         if version < 15 {
             recolor(conn)?;
         }
+        if version < 17 {
+            conn.execute_batch(
+                "CREATE UNIQUE INDEX IF NOT EXISTS calendars_private_remote
+                 ON calendars(private_caldav_id, remote_id) WHERE private_caldav_id IS NOT NULL;",
+            )?;
+        }
+        if version < 18 {
+            let has_legacy_email: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('private_caldav') WHERE name = 'email')",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_legacy_email {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch(
+                    "ALTER TABLE private_caldav RENAME COLUMN email TO username;
+                     ALTER TABLE private_caldav ADD COLUMN organizer_email TEXT;
+                     UPDATE private_caldav SET organizer_email = username;",
+                )?;
+                tx.commit()?;
+            }
+        }
+        if version < 19 {
+            let legacy_queue: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('private_caldav_invites'))
+                    AND NOT EXISTS(SELECT 1 FROM pragma_table_info('private_caldav_invites') WHERE name = 'id')",
+                [],
+                |row| row.get(0),
+            )?;
+            if legacy_queue {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch(
+                    "ALTER TABLE private_caldav_invites RENAME TO private_caldav_invites_legacy;",
+                )?;
+                tx.execute_batch(include_str!("private_caldav.sql"))?;
+                tx.execute_batch(
+                    "INSERT INTO private_caldav_invites (calendar_id, uid, mime, sender, recipients, state, error, created_at)
+                     SELECT calendar_id, uid, mime, sender, recipients, state, error, unixepoch() * 1000
+                     FROM private_caldav_invites_legacy ORDER BY rowid;
+                     DROP TABLE private_caldav_invites_legacy;",
+                )?;
+                tx.commit()?;
+            }
+        }
     }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS private_invites_event ON private_caldav_invites(calendar_id, uid, id);
+         CREATE INDEX IF NOT EXISTS private_invites_pending ON private_caldav_invites(id) WHERE state = 'pending';",
+    )?;
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
     Ok(())
 }
@@ -402,6 +465,110 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
+    }
+
+    #[test]
+    fn repairs_version_16_profiles_without_private_caldav() {
+        let path = std::env::temp_dir().join(format!("envelope-v16-{}.db", uuid::Uuid::new_v4()));
+        {
+            let db = Db::open(&path).unwrap();
+            db.write(|tx| {
+                tx.execute_batch(
+                    "DROP INDEX calendars_private_remote;
+                     ALTER TABLE calendars DROP COLUMN private_caldav_id;
+                     ALTER TABLE calendars DROP COLUMN auto_schedules;
+                     DROP TABLE private_caldav_invites;
+                     DROP TABLE private_caldav;
+                     INSERT INTO accounts (id, kind, provider, email, name, color, config, created_at)
+                         VALUES (1, 'imap', 'generic', 'mail@example.test', 'Mail', '#3e72d8', '{}', 0);
+                     INSERT INTO calendars (id, account_id, kind, remote_id, name, color)
+                         VALUES (1, 1, 'caldav', '/work/', 'Work', '#3e72d8');
+                     INSERT INTO events (calendar_id, uid, start_ts, end_ts, summary, data)
+                         VALUES (1, 'uid', 0, 1, 'Existing meeting', '{}');
+                     PRAGMA user_version = 16;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        db.read(|c| {
+            let version: i64 = c.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
+            let calendars = calendar::account_calendars(c, 1)?;
+            assert_eq!(calendars.len(), 1);
+            assert_eq!(calendars[0].name, "Work");
+            assert!(calendars[0].private_caldav_id.is_none());
+            assert!(!calendars[0].auto_schedules);
+            let summary: String = c.query_row(
+                "SELECT summary FROM events WHERE calendar_id = 1",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(summary, "Existing meeting");
+            Ok(())
+        })
+        .unwrap();
+        db.write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO private_caldav (id, url, username)
+                     VALUES ('private', 'https://dav.example.test', 'calendar@example.test');
+                 INSERT INTO calendars (kind, remote_id, name, color, private_caldav_id)
+                     VALUES ('caldav', '/private/', 'Private', '#3e72d8', 'private');",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        drop(db);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn preserves_organizer_email_when_migrating_private_caldav_logins() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE private_caldav (
+                 id TEXT PRIMARY KEY, url TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE, smtp TEXT,
+                 UNIQUE (url, email)
+             );
+             INSERT INTO private_caldav (id, url, email, smtp)
+                 VALUES ('existing', 'https://dav.example.test', 'old@example.test', '{\"kind\":\"account\",\"accountId\":1}');
+             CREATE TABLE calendars (id INTEGER PRIMARY KEY);
+             INSERT INTO calendars VALUES (1);
+             CREATE TABLE private_caldav_invites (
+                 calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE, uid TEXT NOT NULL,
+                 mime BLOB NOT NULL, sender TEXT NOT NULL, recipients TEXT NOT NULL, state TEXT NOT NULL, error TEXT,
+                 PRIMARY KEY (calendar_id, uid)
+             );
+             INSERT INTO private_caldav_invites
+                 VALUES (1, 'meeting', x'0102', 'old@example.test', '[]', 'failed', 'SMTP offline');
+             PRAGMA user_version = 17;",
+        ).unwrap();
+        migrate(&conn).unwrap();
+        let (username, email, smtp): (String, String, String) = conn
+            .query_row(
+                "SELECT username, organizer_email, smtp FROM private_caldav WHERE id = 'existing'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(username, "old@example.test");
+        assert_eq!(email, "old@example.test");
+        assert_eq!(smtp, r#"{"kind":"account","accountId":1}"#);
+        let queued: (Vec<u8>, String, String) = conn.query_row(
+            "SELECT mime, state, error FROM private_caldav_invites WHERE calendar_id = 1 AND uid = 'meeting'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(queued, (vec![1, 2], "failed".into(), "SMTP offline".into()));
+        conn.execute(
+            "INSERT INTO private_caldav_invites (calendar_id, uid, mime, sender, recipients)
+             VALUES (1, 'meeting', x'03', 'old@example.test', '[]')",
+            [],
+        )
+        .unwrap();
     }
 
     #[test]

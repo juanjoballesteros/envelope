@@ -192,11 +192,19 @@ export interface Api {
     /** Fetches a subscribed calendar now. */
     refresh(id: number): Promise<void>;
     unsubscribe(id: number): Promise<void>;
+    privateSources(): Promise<T.PrivateCaldav[]>;
+    privateDiscover(url: string, username: string, password: string): Promise<T.PrivateCalendarChoice[]>;
+    privateAdd(url: string, username: string, password: string, selected: string[]): Promise<string>;
+    privateRefresh(id: number): Promise<void>;
+    privatePassword(id: string, password: string): Promise<void>;
+    privateDisconnect(id: string): Promise<void>;
+    privateSmtp(id: string, config: T.PrivateSmtp | null, password: string | null, email: string): Promise<void>;
+    privateRetry(eventId: number): Promise<void>;
     occurrences(from: number, to: number): Promise<T.Occurrence[]>;
     /** The birthdays in the address books, someone in two books once. */
     birthdays(): Promise<T.Birthday[]>;
     detail(eventId: number, recurrenceId: T.EventTime | null): Promise<T.EventDetail>;
-    create(input: T.EventInput): Promise<number>;
+    create(input: T.EventInput, sendInvites?: boolean): Promise<number>;
     update(eventId: number, recurrenceId: T.EventTime | null, scope: T.EditScope, input: T.EventInput): Promise<void>;
     move(eventId: number, recurrenceId: T.EventTime | null, scope: T.EditScope, start: number, end: number): Promise<void>;
     remove(eventId: number, recurrenceId: T.EventTime | null, scope: T.EditScope): Promise<void>;

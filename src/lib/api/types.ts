@@ -390,7 +390,7 @@ export interface OutboxItem {
   subject: string;
   to: Address[];
   sendAt: number;
-  state: 'queued' | 'sending' | 'failed' | 'sent';
+  state: 'queued' | 'sending' | 'failed' | 'sent' | 'uncertain';
   error: string | null;
 }
 
@@ -779,12 +779,37 @@ export type EditScope = 'this' | 'following' | 'all';
 export interface CalendarInfo {
   id: number;
   accountId: number | null;
+  privateCaldavId?: string | null;
+  autoSchedules?: boolean;
   kind: string;
   name: string;
   color: string;
   readOnly: boolean;
   isDefault: boolean;
   visible: boolean;
+}
+
+export type PrivateSmtp =
+  | { kind: 'account'; accountId: number }
+  | { kind: 'server'; server: ServerConfig; senderName?: string | null; sentAccountId?: number | null };
+
+export interface PrivateCaldav {
+  id: string;
+  url: string;
+  username: string;
+  email: string | null;
+  smtp: PrivateSmtp | null;
+}
+
+export interface PrivateCalendarChoice {
+  href: string;
+  name: string;
+  readOnly: boolean;
+}
+
+export interface CalendarInvitationStatus {
+  state: 'pending' | 'sending' | 'sent' | 'failed' | 'uncertain';
+  error: string | null;
 }
 
 export interface Occurrence {
@@ -844,6 +869,7 @@ export interface EventDetail {
   calendar: CalendarInfo;
   organizerIsMe: boolean;
   myEmail: string | null;
+  invitation?: CalendarInvitationStatus | null;
   /** The IANA zone the event is planned in; null for all-day and floating events and bare UTC times. */
   timezone: string | null;
 }

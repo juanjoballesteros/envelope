@@ -1,5 +1,5 @@
 import { api } from '../api';
-import type { Birthday, CalendarInfo, EditScope, EventInput, ExtractedEvent, Occurrence, Task } from '../api';
+import type { Birthday, CalendarInfo, EditScope, EventInput, ExtractedEvent, Occurrence, PrivateCaldav, Task } from '../api';
 import { birthdayOccurrences } from '../utils/birthdays';
 import { t } from '../i18n';
 import { dateFormat } from '../utils/format';
@@ -56,6 +56,8 @@ export interface EditorState {
 
 class Cal {
   calendars = $state<CalendarInfo[]>([]);
+  privateSources = $state<PrivateCaldav[]>([]);
+  configuringSmtp = $state<string | null>(null);
   view = $state<CalView>('week');
   focus = $state(startOfDay(new Date()).getTime());
   occurrences = $state<Occurrence[]>([]);
@@ -114,6 +116,7 @@ class Cal {
   });
 
   calendarById = $derived(new Map(this.calendars.map((c) => [c.id, c])));
+  privateSourceById = $derived(new Map(this.privateSources.map((source) => [source.id, source])));
   writable = $derived(this.calendars.filter((c) => !c.readOnly));
 
   async init() {
@@ -147,7 +150,7 @@ class Cal {
 
   async loadCalendars() {
     try {
-      this.calendars = await api.calendar.list();
+      [this.calendars, this.privateSources] = await Promise.all([api.calendar.list(), api.calendar.privateSources()]);
     } catch (e) {
       toasts.error(errorMessage(e));
     }
@@ -438,11 +441,12 @@ class Cal {
     }
   }
 
-  async save(state: EditorState, scope: EditScope = 'all') {
+  async save(state: EditorState, scope: EditScope = 'all', sendInvites = false) {
     try {
       if (state.eventId == null) {
-        await api.calendar.create($state.snapshot(state.input) as EventInput);
-        toasts.show(t('calendar.toast.created'), { kind: 'success' });
+        await api.calendar.create($state.snapshot(state.input) as EventInput, sendInvites);
+        const serverSends = this.calendarById.get(state.input.calendarId)?.autoSchedules;
+        toasts.show(t(sendInvites && !serverSends ? 'calendar.private.invitesQueued' : 'calendar.toast.created'), { kind: 'success' });
       } else {
         await api.calendar.update(state.eventId, state.recurrenceId, scope, $state.snapshot(state.input) as EventInput);
         toasts.show(t('calendar.toast.saved'), { kind: 'success' });

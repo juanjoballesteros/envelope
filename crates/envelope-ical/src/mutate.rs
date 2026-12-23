@@ -314,6 +314,70 @@ pub fn create_calendar_at(event: &Event, now: DateTime<Utc>) -> Result<String> {
     Ok(calendar.to_ical())
 }
 
+/// Whether the client delivers an event's invitations or delivery is suppressed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClientScheduling {
+    /// The client delivers the invitations outside of CalDAV.
+    Client,
+    /// Do not deliver any invitations.
+    None,
+}
+
+/// Creates a calendar while asking the server not to deliver invitations itself.
+pub fn create_calendar_with_scheduling(
+    event: &Event,
+    scheduling: ClientScheduling,
+) -> Result<String> {
+    let mut calendar = build_calendar(std::slice::from_ref(event), None, Utc::now(), true)?;
+    set_scheduling(&mut calendar, &event.uid, scheduling);
+    Ok(calendar.to_ical())
+}
+
+/// Reads the organizer's client or suppressed scheduling preference for a series.
+pub fn client_scheduling(existing: &str, uid: &str) -> Option<ClientScheduling> {
+    let mut document = Document::load(existing, Some(uid)).ok()?;
+    let organizer = document
+        .calendar()
+        .children("VEVENT")
+        .find(|event| uid_of(event) == Some(uid) && event.property("RECURRENCE-ID").is_none())?
+        .property("ORGANIZER")?;
+    let agent = organizer.param("SCHEDULE-AGENT")?;
+    if agent.eq_ignore_ascii_case("CLIENT") {
+        Some(ClientScheduling::Client)
+    } else if agent.eq_ignore_ascii_case("NONE") {
+        Some(ClientScheduling::None)
+    } else {
+        None
+    }
+}
+
+/// Applies the same scheduling preference to a series and its exceptions.
+pub fn set_client_scheduling(
+    existing: &str,
+    uid: &str,
+    scheduling: ClientScheduling,
+) -> Result<String> {
+    let mut document = Document::load(existing, Some(uid))?;
+    set_scheduling(document.calendar(), uid, scheduling);
+    Ok(document.finish())
+}
+
+fn set_scheduling(calendar: &mut Component, uid: &str, scheduling: ClientScheduling) {
+    let agent = match scheduling {
+        ClientScheduling::Client => "CLIENT",
+        ClientScheduling::None => "NONE",
+    };
+    for component in &mut calendar.components {
+        if component.is("VEVENT")
+            && uid_of(component) == Some(uid)
+            && let Some(mut organizer) = component.property("ORGANIZER").cloned()
+        {
+            organizer.set_param("SCHEDULE-AGENT", agent);
+            component.set(organizer);
+        }
+    }
+}
+
 /// Builds a calendar holding `events` (a master and its overrides, or
 /// unrelated events), with `VTIMEZONE`s and an optional `METHOD`.
 pub(crate) fn build_calendar(

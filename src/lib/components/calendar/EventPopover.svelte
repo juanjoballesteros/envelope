@@ -4,6 +4,7 @@
   import type { CalAttendee, EventDetail, Occurrence, PartStat } from '../../api';
   import { cal, span } from '../../stores/calendar.svelte';
   import { errorMessage, toasts } from '../../stores/toasts.svelte';
+  import { dialogs } from '../../stores/dialogs.svelte';
   import { t } from '../../i18n';
   import { dateFormat, timeOf } from '../../utils/format';
   import { describeRule } from '../../utils/rrule';
@@ -17,13 +18,38 @@
   let detail = $state<EventDetail | null>(null);
   let busy = $state(false);
 
-  onMount(async () => {
+  async function loadDetail(report = false) {
     try {
       detail = await api.calendar.detail(o.eventId, o.recurrenceId);
     } catch (e) {
-      toasts.error(errorMessage(e));
+      if (report) toasts.error(errorMessage(e));
     }
+  }
+
+  onMount(() => {
+    void loadDetail(true);
+    return api.onEvent((event) => {
+      if (event.type === 'calendarChanged' && event.calendarIds.includes(o.calendarId)) void loadDetail();
+    });
   });
+
+  async function retryInvitation() {
+    if (detail?.invitation?.state === 'uncertain'
+      && !await dialogs.confirm({
+        title: t('calendar.private.retry'),
+        message: t('calendar.private.uncertain'),
+        confirmLabel: t('calendar.private.retry'),
+      })) return;
+    busy = true;
+    try {
+      await api.calendar.privateRetry(o.eventId);
+      await loadDetail(true);
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    } finally {
+      busy = false;
+    }
+  }
 
   const pos = $derived.by(() => {
     const w = 360;
@@ -93,7 +119,7 @@
     return [own ?? { email: org.email, name: org.name, partstat: 'accepted', role: 'chair', rsvp: false }, ...list];
   });
   const me = $derived(detail?.myEmail?.toLowerCase());
-  const canRespond = $derived(!!detail && detail.event.attendees.length > 0 && !detail.organizerIsMe);
+  const canRespond = $derived(!!detail && !detail.calendar.privateCaldavId && detail.event.attendees.length > 0 && !detail.organizerIsMe);
 </script>
 
 <Popover x={pos.x} y={pos.y} align={pos.align} {onclose} width={360}>
@@ -129,6 +155,17 @@
     {/if}
     {#if detail}
       <div class="line"><Calendar size={15} /><span>{detail.calendar.name}</span></div>
+      {#if detail.invitation}
+        {@const status = detail.invitation.state}
+        <div class="line">
+          <span>{t(status === 'sent' ? 'calendar.private.sent' : status === 'failed' ? 'calendar.private.failed' :
+            status === 'uncertain' ? 'calendar.private.uncertain' : 'calendar.private.pending')}</span>
+          {#if status === 'failed' || status === 'uncertain'}
+            <button class="btn sm" disabled={busy} onclick={retryInvitation}>{t('calendar.private.retry')}</button>
+          {/if}
+        </div>
+        {#if detail.invitation.error}<div class="line selectable">{detail.invitation.error}</div>{/if}
+      {/if}
       {#if guests.length}
         <div class="people">
           <div class="label"><Users size={14} />{t('calendar.popover.guestCount', { count: guests.length })}</div>

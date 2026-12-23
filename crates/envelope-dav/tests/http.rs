@@ -27,6 +27,40 @@ fn client(server: &MockServer, auth: Auth) -> DavClient {
 
 const SIMPLE_EVENT: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Envelope//Tests//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20240101T000000Z\r\nDTSTART:20240105T100000Z\r\nSUMMARY:Test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
 
+#[tokio::test]
+async fn same_origin_client_rejects_cross_origin_redirects_and_hrefs() {
+    let other = MockServer::start(|_| Reply::new(200)).await;
+    let target = other.url("/calendar/");
+    let server = MockServer::start(move |_| Reply::redirect(307, &target)).await;
+    let client = DavClient::builder(&server.origin())
+        .auth(Auth::basic("private@example.test", "secret"))
+        .same_origin_only()
+        .build()
+        .unwrap();
+    assert!(client.get_calendar("/calendar/").await.is_err());
+    assert!(client.get_calendar(&other.url("/calendar/")).await.is_err());
+    assert!(other.requests().is_empty());
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn options_distinguishes_automatic_scheduling_from_a_regular_calendar() {
+    let server = MockServer::start(|req| match (req.method.as_str(), req.path()) {
+        ("OPTIONS", "/automatic/") => Reply::new(200)
+            .header("DAV", "1, calendar-access")
+            .header("DAV", "calendar-auto-schedule"),
+        ("OPTIONS", "/regular/") => Reply::new(200).header("DAV", "1, calendar-access"),
+        ("OPTIONS", "/no-options/") => Reply::new(405),
+        _ => Reply::new(403),
+    })
+    .await;
+    let client = client(&server, Auth::None);
+    assert!(client.auto_schedules("/automatic/").await.unwrap());
+    assert!(!client.auto_schedules("/regular/").await.unwrap());
+    assert!(!client.auto_schedules("/no-options/").await.unwrap());
+    assert!(client.auto_schedules("/forbidden/").await.is_err());
+}
+
 // ---------------------------------------------------------------- discovery
 
 #[tokio::test]

@@ -58,6 +58,7 @@ struct Inner {
     http: reqwest::Client,
     base: Url,
     auth: AuthState,
+    same_origin_only: bool,
 }
 
 enum AuthState {
@@ -109,9 +110,16 @@ pub struct DavClientBuilder {
     timeout: Duration,
     connect_timeout: Duration,
     user_agent: String,
+    same_origin_only: bool,
 }
 
 impl DavClientBuilder {
+    /// Reject requests and redirects outside the configured origin.
+    pub fn same_origin_only(mut self) -> Self {
+        self.same_origin_only = true;
+        self
+    }
+
     /// Sets the credentials (default: [`Auth::None`]).
     pub fn auth(mut self, auth: Auth) -> Self {
         self.auth = auth;
@@ -171,7 +179,12 @@ impl DavClientBuilder {
             Auth::Bearer(source) => AuthState::Bearer(source),
         };
         Ok(DavClient {
-            inner: Arc::new(Inner { http, base, auth }),
+            inner: Arc::new(Inner {
+                http,
+                base,
+                auth,
+                same_origin_only: self.same_origin_only,
+            }),
         })
     }
 }
@@ -194,6 +207,7 @@ impl DavClient {
             timeout: DEFAULT_TIMEOUT,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             user_agent: DEFAULT_USER_AGENT.to_owned(),
+            same_origin_only: false,
         }
     }
 
@@ -223,6 +237,16 @@ impl DavClient {
         let mut auth_retried = false;
 
         loop {
+            if self.inner.same_origin_only
+                && (url.origin() != self.inner.base.origin()
+                    || !url.username().is_empty()
+                    || url.password().is_some())
+            {
+                return Err(DavError::invalid_url(
+                    self.inner.base.to_string(),
+                    "the DAV server returned an address outside the configured origin",
+                ));
+            }
             let (authorization, sent) = self.authorization(&method, &url, body.as_deref()).await?;
             let mut builder = self
                 .inner
@@ -301,6 +325,29 @@ impl DavClient {
                 body: text,
             });
         }
+    }
+
+    /// Whether the collection advertises automatic invitation delivery.
+    pub async fn auto_schedules(&self, href: &str) -> Result<bool> {
+        let response = self
+            .send(DavRequest::new(Method::OPTIONS, self.resolve_input(href)?))
+            .await?;
+        if matches!(
+            response.status,
+            StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        ) {
+            return Ok(false);
+        }
+        if !response.status.is_success() {
+            return Err(response.into_error());
+        }
+        Ok(response.headers.get_all("dav").iter().any(|header| {
+            header.to_str().is_ok_and(|value| {
+                value
+                    .split(',')
+                    .any(|part| part.trim().eq_ignore_ascii_case("calendar-auto-schedule"))
+            })
+        }))
     }
 
     /// Computes the `Authorization` header for a request.

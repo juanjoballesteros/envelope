@@ -21,6 +21,8 @@ pub struct CalendarSyncState {
 pub struct CalendarRow {
     pub id: i64,
     pub account_id: Option<i64>,
+    pub private_caldav_id: Option<String>,
+    pub auto_schedules: bool,
     pub kind: String,
     pub remote_id: String,
     pub name: String,
@@ -32,11 +34,13 @@ pub struct CalendarRow {
     pub sync_state: CalendarSyncState,
 }
 
-fn calendar_from_row(r: &Row<'_>) -> rusqlite::Result<CalendarRow> {
+pub(crate) fn calendar_from_row(r: &Row<'_>) -> rusqlite::Result<CalendarRow> {
     let state: String = r.get("sync_state")?;
     Ok(CalendarRow {
         id: r.get("id")?,
         account_id: r.get("account_id")?,
+        private_caldav_id: r.get("private_caldav_id")?,
+        auto_schedules: r.get("auto_schedules")?,
         kind: r.get("kind")?,
         remote_id: r.get("remote_id")?,
         name: r.get("name")?,
@@ -211,10 +215,21 @@ pub fn rows_by_remote(c: &Connection, calendar_id: i64, remote_id: &str) -> Resu
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Rows whose UID matches in any calendar (invitations).
+/// Rows whose UID matches in any calendar.
 pub fn rows_by_uid(c: &Connection, uid: &str) -> Result<Vec<EventRow>> {
     let mut st = c.prepare_cached(
         "SELECT * FROM events WHERE uid = ? ORDER BY recurrence_id IS NOT NULL, id",
+    )?;
+    let rows = st.query_map([uid], event_from_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Matches mail invitations only against calendars used by the mail workflows.
+pub fn mail_invitation_rows(c: &Connection, uid: &str) -> Result<Vec<EventRow>> {
+    let mut st = c.prepare_cached(
+        "SELECT e.* FROM events e JOIN calendars c ON c.id = e.calendar_id
+         WHERE e.uid = ? AND c.private_caldav_id IS NULL
+         ORDER BY e.recurrence_id IS NOT NULL, e.id",
     )?;
     let rows = st.query_map([uid], event_from_row)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -360,7 +375,7 @@ pub fn calendar_count(c: &Connection) -> Result<i64> {
 
 pub fn writable_calendar_count(c: &Connection) -> Result<i64> {
     Ok(c.query_row(
-        "SELECT count(*) FROM calendars WHERE read_only = 0",
+        "SELECT count(*) FROM calendars WHERE read_only = 0 AND private_caldav_id IS NULL",
         [],
         |r| r.get(0),
     )?)

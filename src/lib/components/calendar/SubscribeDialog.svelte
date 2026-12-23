@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { api } from '../../api';
+  import type { PrivateCalendarChoice } from '../../api';
   import { t } from '../../i18n';
   import { Spinner } from '../../icons';
   import { cal } from '../../stores/calendar.svelte';
@@ -8,23 +9,50 @@
   import { modal } from '../../actions/modal';
 
   /** Subscribing to a calendar published at an address (holidays, sports, school, team calendars). */
-  let { initial = '', onclose }: { initial?: string; onclose: () => void } = $props();
+  let { initial = '', privateInitially = false, onclose, onPrivateAdded }: {
+    initial?: string;
+    privateInitially?: boolean;
+    onclose: () => void;
+    onPrivateAdded?: () => void;
+  } = $props();
 
   let url = $state(untrack(() => initial));
+  let privateDav = $state(untrack(() => privateInitially));
+  let username = $state('');
+  let password = $state('');
+  let choices = $state<PrivateCalendarChoice[] | null>(null);
+  let selected = $state<string[]>([]);
   let busy = $state(false);
   let failure = $state<string | null>(null);
   let input: HTMLInputElement | undefined = $state();
   onMount(() => input?.focus());
 
+  function close() {
+    if (privateDav && busy) return;
+    password = '';
+    onclose();
+  }
+
   async function subscribe() {
-    if (!url.trim() || busy) return;
+    if (!url.trim() || busy || (privateDav && (!username.trim() || !password || (choices && !selected.length)))) return;
     busy = true;
     failure = null;
     try {
-      const added = await api.calendar.subscribe(url.trim());
-      toasts.show(t('calendar.subscribe.subscribed', { name: added.name }), { kind: 'success' });
+      if (privateDav) {
+        if (!choices) {
+          choices = await api.calendar.privateDiscover(url.trim(), username.trim(), password);
+          selected = choices.map((choice) => choice.href);
+          return;
+        }
+        await api.calendar.privateAdd(url.trim(), username.trim(), password, [...selected]);
+        password = '';
+      } else {
+        const added = await api.calendar.subscribe(url.trim());
+        toasts.show(t('calendar.subscribe.subscribed', { name: added.name }), { kind: 'success' });
+      }
       await cal.loadCalendars();
       cal.load();
+      if (privateDav) onPrivateAdded?.();
       onclose();
     } catch (e) {
       failure = errorMessage(e);
@@ -36,24 +64,45 @@
   function key(e: KeyboardEvent) {
     if (e.key === 'Escape') {
       e.stopPropagation();
-      onclose();
-    } else if (e.key === 'Enter') {
+      close();
+    } else if (e.key === 'Enter' && e.target instanceof HTMLInputElement && e.target.type !== 'checkbox') {
       e.preventDefault();
       subscribe();
     }
   }
 </script>
 
-<div class="backdrop" role="presentation" onclick={onclose}>
+<div class="backdrop" role="presentation" onclick={close}>
   <div class="dialog" role="dialog" aria-label={t('calendar.subscribe.title')} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={key} use:modal>
     <h3>{t('calendar.subscribe.title')}</h3>
-    <p>{t('calendar.subscribe.description')}</p>
-    <input bind:this={input} class="input" placeholder={t('calendar.subscribe.urlPlaceholder')} bind:value={url} spellcheck="false" />
+    {#if !initial && !privateInitially}
+      <label class="field">
+        <select class="input" aria-label={t('calendar.subscribe.title')} bind:value={privateDav} disabled={busy} onchange={() => { choices = null; failure = null; password = ''; }}>
+          <option value={false}>{t('calendar.private.feed')}</option>
+          <option value={true}>{t('calendar.private.title')}</option>
+        </select>
+      </label>
+    {/if}
+    <p>{t(privateDav ? 'calendar.private.description' : 'calendar.subscribe.description')}</p>
+    {#if choices}
+      <div class="choices">
+        {#each choices as choice (choice.href)}
+          <label><input type="checkbox" bind:group={selected} value={choice.href} disabled={busy} /> {choice.name}{choice.readOnly ? ` · ${t('calendar.private.readOnly')}` : ''}</label>
+        {/each}
+      </div>
+    {:else}
+      <input bind:this={input} class="input" aria-label={t('calendar.private.url')} placeholder={privateDav ? 'https://caldav.example.com' : t('calendar.subscribe.urlPlaceholder')} bind:value={url} spellcheck="false" disabled={busy} />
+      {#if privateDav}
+        <label class="field">{t('calendar.private.login')}<input class="input" autocomplete="username" spellcheck="false" bind:value={username} disabled={busy} /></label>
+        <label class="field">{t('calendar.private.password')}<input class="input" type="password" autocomplete="current-password" bind:value={password} disabled={busy} /></label>
+      {/if}
+    {/if}
     {#if failure}<p class="failure">{failure}</p>{/if}
     <footer>
-      <button class="btn" onclick={onclose}>{t('common.cancel')}</button>
-      <button class="btn primary" disabled={!url.trim() || busy} onclick={subscribe}>
-        {#if busy}<span class="spin"><Spinner size={14} /></span>{/if}{t('calendar.subscribe.subscribe')}
+      <button class="btn" disabled={privateDav && busy} onclick={close}>{t('common.cancel')}</button>
+      {#if choices}<button class="btn" disabled={busy} onclick={() => { choices = null; failure = null; }}>{t('calendar.private.back')}</button>{/if}
+      <button class="btn primary" disabled={!url.trim() || busy || (privateDav && (!username.trim() || !password || (!!choices && !selected.length)))} onclick={subscribe}>
+        {#if busy}<span class="spin"><Spinner size={14} /></span>{/if}{t(privateDav && !choices ? 'calendar.private.connect' : 'calendar.subscribe.subscribe')}
       </button>
     </footer>
   </div>
@@ -92,6 +141,8 @@
     margin: 10px 0 0;
     color: var(--red);
   }
+  .field, .choices { display: grid; gap: 6px; margin: 10px 0; }
+  .choices { max-height: 45vh; overflow: auto; }
   footer {
     display: flex;
     justify-content: flex-end;

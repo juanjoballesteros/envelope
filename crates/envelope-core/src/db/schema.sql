@@ -232,8 +232,12 @@ CREATE TABLE IF NOT EXISTS calendars (
     visible     INTEGER NOT NULL DEFAULT 1,
     sort_order  INTEGER NOT NULL DEFAULT 0,
     sync_state  TEXT NOT NULL DEFAULT '{}',
+    private_caldav_id TEXT REFERENCES private_caldav(id) ON DELETE CASCADE,
+    auto_schedules INTEGER NOT NULL DEFAULT 0,
     UNIQUE (account_id, remote_id)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS calendars_private_remote
+    ON calendars(private_caldav_id, remote_id) WHERE private_caldav_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS events (
     id             INTEGER PRIMARY KEY,

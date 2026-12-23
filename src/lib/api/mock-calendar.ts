@@ -280,6 +280,12 @@ export function remove(eventId: number, recurrenceId: T.EventTime | null, scope:
   else series.splice(i, 1);
 }
 
+export function removePrivateCalendar(id: number) {
+  for (const item of series.filter((s) => s.calendarId === id)) remove(item.id, null, 'all');
+  const index = calendars.findIndex((calendar) => calendar.id === id);
+  if (index >= 0) calendars.splice(index, 1);
+}
+
 export function respond(eventId: number, status: T.PartStat) {
   const s = series.find((x) => x.id === eventId);
   if (s) s.myStatus = status;

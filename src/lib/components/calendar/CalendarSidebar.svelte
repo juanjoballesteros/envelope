@@ -6,6 +6,7 @@
   import { ui } from '../../stores/ui.svelte';
   import { mail } from '../../stores/mail.svelte';
   import { errorMessage, toasts } from '../../stores/toasts.svelte';
+  import { dialogs } from '../../stores/dialogs.svelte';
   import { t } from '../../i18n';
   import Popover from '../Popover.svelte';
   import MiniMonth from './MiniMonth.svelte';
@@ -21,8 +22,9 @@
     for (const c of cal.calendars) {
       const account = c.accountId != null ? mail.accounts.find((a) => a.id === c.accountId) : null;
       const subscribed = c.kind === 'subscription';
-      const key = account ? String(account.id) : subscribed ? 'subscribed' : 'local';
-      const label = account ? (account.label ?? account.email) : subscribed ? t('calendar.sidebar.subscribed') : t('calendar.sidebar.onThisComputer');
+      const source = c.privateCaldavId ? cal.privateSourceById.get(c.privateCaldavId) : null;
+      const key = account ? String(account.id) : source ? source.id : subscribed ? 'subscribed' : 'local';
+      const label = account ? (account.label ?? account.email) : source ? source.username : subscribed ? t('calendar.sidebar.subscribed') : t('calendar.sidebar.onThisComputer');
       if (!map.has(key)) map.set(key, { key, label, list: [] });
       map.get(key)!.list.push(c);
     }
@@ -42,9 +44,39 @@
   async function refresh(c: CalendarInfo) {
     colorFor = null;
     try {
-      await api.calendar.refresh(c.id);
+      if (c.privateCaldavId) await api.calendar.privateRefresh(c.id);
+      else await api.calendar.refresh(c.id);
       cal.load();
       toasts.show(t('calendar.sidebar.refreshed', { name: c.name }), { kind: 'success' });
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    }
+  }
+
+  async function changePassword(id: string) {
+    colorFor = null;
+    const password = await dialogs.prompt({ title: t('calendar.private.changePassword'), type: 'password' });
+    if (!password) return;
+    try {
+      await api.calendar.privatePassword(id, password);
+      toasts.show(t('calendar.private.passwordChanged'), { kind: 'success' });
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    }
+  }
+
+  async function disconnect(id: string) {
+    colorFor = null;
+    if (!await dialogs.confirm({
+      title: t('calendar.private.disconnect'),
+      message: t('calendar.private.disconnectDetail'),
+      confirmLabel: t('calendar.private.disconnect'),
+      danger: true,
+    })) return;
+    try {
+      await api.calendar.privateDisconnect(id);
+      await cal.loadCalendars();
+      cal.load();
     } catch (e) {
       toasts.error(errorMessage(e));
     }
@@ -82,7 +114,7 @@
   {@const open = !collapsed[g.key]}
   <div class="group">
     <button class="ghead" onclick={() => (collapsed[g.key] = open)}>
-      <span class="truncate">{groups.length > 1 || g.key === 'local' ? g.label : t('calendar.sidebar.calendars')}</span>
+      <span class="truncate">{groups.length > 1 || g.key === 'local' || cal.privateSourceById.has(g.key) ? g.label : t('calendar.sidebar.calendars')}</span>
       <span class="chev" class:closed={!open}><ChevronDown size={13} /></span>
     </button>
     {#if open}
@@ -144,10 +176,17 @@
         <button class="sw" class:on={target.color.toLowerCase() === s} style:background={s} aria-label={s} onclick={() => setColor(target, s)}></button>
       {/each}
     </div>
-    {#if target.kind === 'subscription'}
+    {#if target.kind === 'subscription' || target.privateCaldavId}
       <div class="menu-sep"></div>
       <button class="menu-item" onclick={() => refresh(target)}><Refresh size={14} />{t('calendar.sidebar.refreshNow')}</button>
-      <button class="menu-item danger" onclick={() => unsubscribe(target)}><Trash size={14} />{t('calendar.sidebar.unsubscribe')}</button>
+      {#if target.privateCaldavId}
+        {@const id = target.privateCaldavId}
+        <button class="menu-item" onclick={() => { cal.configuringSmtp = id; colorFor = null; }}>{t('calendar.private.smtp')}</button>
+        <button class="menu-item" onclick={() => changePassword(id)}>{t('calendar.private.changePassword')}</button>
+        <button class="menu-item danger" onclick={() => disconnect(id)}><Trash size={14} />{t('calendar.private.disconnect')}</button>
+      {:else}
+        <button class="menu-item danger" onclick={() => unsubscribe(target)}><Trash size={14} />{t('calendar.sidebar.unsubscribe')}</button>
+      {/if}
     {/if}
   </Popover>
 {/if}

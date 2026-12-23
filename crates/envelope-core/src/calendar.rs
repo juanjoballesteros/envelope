@@ -67,6 +67,8 @@ pub(crate) fn until_ms(event: &Event) -> Option<i64> {
 pub struct CalendarView {
     pub id: i64,
     pub account_id: Option<i64>,
+    pub private_caldav_id: Option<String>,
+    pub auto_schedules: bool,
     pub kind: String,
     pub name: String,
     pub color: String,
@@ -80,6 +82,8 @@ impl From<&CalendarRow> for CalendarView {
         CalendarView {
             id: c.id,
             account_id: c.account_id,
+            private_caldav_id: c.private_caldav_id.clone(),
+            auto_schedules: c.auto_schedules,
             kind: c.kind.clone(),
             name: c.name.clone(),
             color: c.color.clone(),
@@ -126,6 +130,7 @@ pub struct EventDetail {
     pub calendar: CalendarView,
     pub organizer_is_me: bool,
     pub my_email: Option<String>,
+    pub invitation: Option<crate::sync::private_caldav::InvitationStatus>,
     /// The IANA zone the event is planned in, whatever its data calls it
     /// (`Eastern Standard Time` from Exchange is `America/New_York`); none
     /// for all-day and floating events and bare UTC times.
@@ -451,14 +456,19 @@ impl Engine {
         occurrence.event_id = row.id;
         occurrence.start_date = date_str(&event.start);
         occurrence.end_date = date_str(&event.end);
-        let organizer_is_me = event
-            .organizer
-            .as_ref()
-            .is_none_or(|o| me.contains(&o.email.to_lowercase()));
-        let my_email = cal
-            .account_id
-            .and_then(|a| self.db.read(|c| mail::get_account(c, a)).ok())
-            .map(|a| a.email);
+        let identity = self.calendar_identity(&cal)?;
+        let organizer_is_me = event.organizer.as_ref().is_none_or(|o| {
+            me.contains(&o.email.to_lowercase())
+                || identity
+                    .as_ref()
+                    .is_some_and(|(email, _)| o.email.eq_ignore_ascii_case(email))
+        });
+        let my_email = identity.map(|(email, _)| email);
+        let invitation = if cal.private_caldav_id.is_some() {
+            self.private_invitation_status(cal.id, &row.uid)?
+        } else {
+            None
+        };
         Ok(EventDetail {
             occurrence,
             timezone: zone_name(&event.start),
@@ -466,7 +476,20 @@ impl Engine {
             calendar: (&cal).into(),
             organizer_is_me,
             my_email,
+            invitation,
         })
+    }
+
+    fn calendar_identity(&self, cal: &CalendarRow) -> Result<Option<(String, Option<String>)>> {
+        if let Some(id) = &cal.private_caldav_id {
+            let source = self.private_caldav(id)?;
+            let name = source.sender_name(self);
+            return Ok(source.email.map(|email| (email, name)));
+        }
+        Ok(cal
+            .account_id
+            .and_then(|id| self.db.read(|db| mail::get_account(db, id)).ok())
+            .map(|account| (account.email, Some(account.name))))
     }
 
     /// Builds the canonical event from UI input.
@@ -563,33 +586,34 @@ impl Engine {
                 }),
             }
         }
-        if !attendees.is_empty() && e.organizer.is_none() {
-            let account = cal
-                .account_id
-                .and_then(|id| self.db.read(|c| mail::get_account(c, id)).ok());
-            if let Some(acc) = account {
-                e.organizer = Some(Organizer {
-                    email: acc.email.clone(),
-                    name: Some(acc.name.clone()),
-                });
-                if !attendees
-                    .iter()
-                    .any(|a| a.email == acc.email.to_lowercase())
-                {
-                    attendees.insert(
-                        0,
-                        Attendee {
-                            email: acc.email.to_lowercase(),
-                            name: Some(acc.name.clone()),
-                            partstat: PartStat::Accepted,
-                            role: AttendeeRole::Chair,
-                            ..Default::default()
-                        },
-                    );
-                }
+        if !attendees.is_empty()
+            && e.organizer.is_none()
+            && let Some((email, name)) = self.calendar_identity(cal)?
+        {
+            e.organizer = Some(Organizer {
+                email: email.clone(),
+                name: name.clone(),
+            });
+            let email = email.to_lowercase();
+            if !attendees.iter().any(|a| a.email == email) {
+                attendees.insert(
+                    0,
+                    Attendee {
+                        email,
+                        name,
+                        partstat: PartStat::Accepted,
+                        role: AttendeeRole::Chair,
+                        ..Default::default()
+                    },
+                );
             }
         }
         e.attendees = attendees;
+        if cal.private_caldav_id.is_some() && !e.attendees.is_empty() && e.organizer.is_none() {
+            return Err(Error::Invalid(
+                "Set the organizer email before adding guests".into(),
+            ));
+        }
         if base.is_some() {
             e.sequence += 1;
         }
@@ -607,28 +631,16 @@ impl Engine {
         provider_data: Option<&serde_json::Value>,
         expanded: bool,
     ) -> Result<i64> {
-        let start_ts = to_ms(&event.start);
-        let end_ts = to_ms(&event.end).max(start_ts);
-        let until_ts = if event.is_recurring() {
-            until_ms(event)
-        } else {
-            None
-        };
         self.db.write(|tx| {
-            cdb::upsert_event(
+            store_event_in(
                 tx,
-                &EventWrite {
-                    calendar_id,
-                    remote_id,
-                    etag,
-                    event,
-                    raw,
-                    provider_data,
-                    start_ts,
-                    end_ts,
-                    until_ts,
-                    expanded,
-                },
+                calendar_id,
+                event,
+                remote_id,
+                etag,
+                raw,
+                provider_data,
+                expanded,
             )
         })
     }
@@ -668,13 +680,30 @@ impl Engine {
 
     /// Creates an event and returns its id.
     pub async fn create_event(&self, input: EventInput) -> Result<i64> {
+        self.create_event_with_invites(input, false).await
+    }
+
+    pub async fn create_event_with_invites(
+        &self,
+        input: EventInput,
+        send_invites: bool,
+    ) -> Result<i64> {
         let cal = self.db.read(|c| cdb::get_calendar(c, input.calendar_id))?;
         if cal.read_only {
             return Err(Error::Invalid("This calendar is read-only".into()));
         }
-        let event = self.event_from_input(&input, None, &cal)?;
-        let id =
-            crate::sync::calendar::write_create(self, &cal, &event, input.add_conference).await?;
+        let id = if cal.private_caldav_id.is_some() {
+            let _guard = self.private_caldav_lock.lock().await;
+            let cal = self.db.read(|c| cdb::get_calendar(c, input.calendar_id))?;
+            if cal.read_only {
+                return Err(Error::Invalid("This calendar is read-only".into()));
+            }
+            let event = self.event_from_input(&input, None, &cal)?;
+            crate::sync::private_caldav::create_event(self, &cal, &event, send_invites).await?
+        } else {
+            let event = self.event_from_input(&input, None, &cal)?;
+            crate::sync::calendar::write_create(self, &cal, &event, input.add_conference).await?
+        };
         self.emit(EngineEvent::CalendarChanged {
             calendar_ids: vec![cal.id],
         });
@@ -701,6 +730,11 @@ impl Engine {
             self.create_event(moved).await?;
             return self.delete_event(event_id, None, EditScope::All).await;
         }
+        let _guard = if cal.private_caldav_id.is_some() {
+            Some(self.private_caldav_lock.lock().await)
+        } else {
+            None
+        };
         crate::sync::calendar::write_update(self, &cal, &row, recurrence_id, scope, &input).await?;
         self.emit(EngineEvent::CalendarChanged {
             calendar_ids: vec![cal.id],
@@ -778,6 +812,11 @@ impl Engine {
         if cal.read_only {
             return Err(Error::Invalid("This calendar is read-only".into()));
         }
+        let _guard = if cal.private_caldav_id.is_some() {
+            Some(self.private_caldav_lock.lock().await)
+        } else {
+            None
+        };
         crate::sync::calendar::write_delete(self, &cal, &row, recurrence_id, scope).await?;
         self.emit(EngineEvent::CalendarChanged {
             calendar_ids: vec![cal.id],
@@ -794,6 +833,11 @@ impl Engine {
     ) -> Result<()> {
         let row = self.db.read(|c| cdb::get_event(c, event_id))?;
         let cal = self.db.read(|c| cdb::get_calendar(c, row.calendar_id))?;
+        if cal.private_caldav_id.is_some() {
+            return Err(Error::Invalid(
+                "RSVP is not available for this CalDAV connection".into(),
+            ));
+        }
         crate::sync::calendar::write_respond(self, &cal, &row, status, comment.as_deref(), true)
             .await?;
         self.emit(EngineEvent::CalendarChanged {
@@ -830,6 +874,38 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+pub(crate) fn store_event_in(
+    tx: &rusqlite::Transaction<'_>,
+    calendar_id: i64,
+    event: &Event,
+    remote_id: Option<&str>,
+    etag: Option<&str>,
+    raw: Option<&str>,
+    provider_data: Option<&serde_json::Value>,
+    expanded: bool,
+) -> Result<i64> {
+    let start_ts = to_ms(&event.start);
+    cdb::upsert_event(
+        tx,
+        &EventWrite {
+            calendar_id,
+            remote_id,
+            etag,
+            event,
+            raw,
+            provider_data,
+            start_ts,
+            end_ts: to_ms(&event.end).max(start_ts),
+            until_ts: if event.is_recurring() {
+                until_ms(event)
+            } else {
+                None
+            },
+            expanded,
+        },
+    )
 }
 
 /// An invitation found in a message.
@@ -882,7 +958,7 @@ impl Engine {
         let itip = envelope_ical::parse_itip(&ics).map_err(|e| Error::Other(e.to_string()))?;
         let event = invited_event(&itip)?;
         let me = self.my_emails()?;
-        let existing = self.db.read(|c| cdb::rows_by_uid(c, &event.uid))?;
+        let existing = self.db.read(|c| cdb::mail_invitation_rows(c, &event.uid))?;
         let my_status = existing
             .first()
             .map(|r| &r.event)
@@ -997,7 +1073,11 @@ impl Engine {
                     .iter()
                     .find(|c| c.account_id == Some(account_id) && !c.read_only)
             })
-            .or_else(|| calendars.iter().find(|c| !c.read_only));
+            .or_else(|| {
+                calendars
+                    .iter()
+                    .find(|c| !c.read_only && c.private_caldav_id.is_none())
+            });
         if let Some(cal) = target {
             for mut event in itip.events.clone() {
                 for a in event.attendees.iter_mut() {

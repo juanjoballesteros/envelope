@@ -1110,6 +1110,7 @@ use envelope_core::calendar::{
     CalendarView, EditScope, EventDetail, EventInput, InviteInfo, Occurrence, ProposalInfo,
 };
 use envelope_core::envelope_ical::{EventTime, PartStat};
+use envelope_core::sync::private_caldav::{PrivateCaldav, PrivateCalendarChoice, PrivateSmtp};
 
 #[tauri::command]
 pub fn calendars(state: State<'_, AppState>) -> R<Vec<CalendarView>> {
@@ -1140,6 +1141,79 @@ pub fn calendar_unsubscribe(state: State<'_, AppState>, id: i64) -> R<()> {
 }
 
 #[tauri::command]
+pub fn private_caldav_sources(state: State<'_, AppState>) -> R<Vec<PrivateCaldav>> {
+    Ok(state.engine.private_caldav_sources()?)
+}
+
+#[tauri::command]
+pub async fn private_caldav_discover(
+    state: State<'_, AppState>,
+    url: String,
+    username: String,
+    password: String,
+) -> R<Vec<PrivateCalendarChoice>> {
+    Ok(state
+        .engine
+        .discover_private_caldav(&url, &username, &password)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn private_caldav_add(
+    state: State<'_, AppState>,
+    url: String,
+    username: String,
+    password: String,
+    selected: Vec<String>,
+) -> R<String> {
+    Ok(state
+        .engine
+        .add_private_caldav(&url, &username, &password, selected)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn private_caldav_refresh(state: State<'_, AppState>, id: i64) -> R<()> {
+    Ok(state.engine.refresh_private_caldav(id).await?)
+}
+
+#[tauri::command]
+pub async fn private_caldav_password(
+    state: State<'_, AppState>,
+    id: String,
+    password: String,
+) -> R<()> {
+    Ok(state
+        .engine
+        .change_private_caldav_password(&id, &password)
+        .await?)
+}
+
+#[tauri::command]
+pub async fn private_caldav_disconnect(state: State<'_, AppState>, id: String) -> R<()> {
+    Ok(state.engine.disconnect_private_caldav(&id).await?)
+}
+
+#[tauri::command]
+pub async fn private_caldav_smtp(
+    state: State<'_, AppState>,
+    id: String,
+    config: Option<PrivateSmtp>,
+    password: Option<String>,
+    email: Option<String>,
+) -> R<()> {
+    Ok(state
+        .engine
+        .configure_private_caldav_smtp(&id, config, password, email)
+        .await?)
+}
+
+#[tauri::command]
+pub fn private_caldav_retry(state: State<'_, AppState>, event_id: i64) -> R<()> {
+    Ok(state.engine.retry_private_invitation(event_id)?)
+}
+
+#[tauri::command]
 pub fn calendar_set_color(state: State<'_, AppState>, id: i64, color: String) -> R<()> {
     Ok(state.engine.set_calendar_color(id, &color)?)
 }
@@ -1159,8 +1233,15 @@ pub fn event_detail(
 }
 
 #[tauri::command]
-pub async fn event_create(state: State<'_, AppState>, input: EventInput) -> R<i64> {
-    Ok(state.engine.create_event(input).await?)
+pub async fn event_create(
+    state: State<'_, AppState>,
+    input: EventInput,
+    send_invites: Option<bool>,
+) -> R<i64> {
+    Ok(state
+        .engine
+        .create_event_with_invites(input, send_invites.unwrap_or(false))
+        .await?)
 }
 
 #[tauri::command]

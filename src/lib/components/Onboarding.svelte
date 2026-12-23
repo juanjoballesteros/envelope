@@ -11,7 +11,7 @@
   import { modal } from '../actions/modal';
   import { ArrowLeft, ArrowRight, Check, ChevronDown, ExternalLink, Lock, Moon, Spinner, Sun, X, ShieldCheck, Sparkles, Zap } from '../icons';
 
-  let { first = false }: { first?: boolean } = $props();
+  let { first = false, onCalendar }: { first?: boolean; onCalendar?: () => void } = $props();
   const uid = $props.id();
 
   type Step = 'welcome' | 'providers' | 'oauth' | 'password' | 'exchange' | 'done';
@@ -317,6 +317,7 @@
           <div><Sparkles size={18} /><span><b>{t('onboarding.featureSmart')}</b>{t('onboarding.featureSmartDesc')}</span></div>
         </div>
         <button class="btn primary lg" onclick={() => (step = 'providers')}>{t('onboarding.getStarted')} <ArrowRight size={16} /></button>
+        {#if onCalendar}<button class="btn ghost" onclick={onCalendar}>{t('calendar.private.title')}</button>{/if}
       </div>
     {:else if step === 'providers'}
       <h2 id="{uid}-title">{t('onboarding.addAccountTitle')}</h2>

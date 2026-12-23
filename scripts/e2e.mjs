@@ -27,7 +27,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || 
 const problems = [];
 /** A window of the demo, its problems reported; `clock` sets the time it starts at, `timezoneId` the computer's zone. */
 async function open(clock, { timezoneId } = {}) {
-  const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, timezoneId });
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: 'en-US', timezoneId });
   p.on('pageerror', (e) => problems.push(`page error: ${e.message}`));
   p.on('console', (m) => m.type() === 'error' && problems.push(`console error: ${m.text()}`));
   // The app asks in dialogs of its own; the browser's are bare windows in WebKitGTK.
@@ -118,6 +118,58 @@ await step('a new event opens the editor', async () => {
   await page.locator('button.compose').first().click();
   await visible('.editor[role="dialog"]');
   await page.keyboard.press('Escape');
+});
+
+await step('a private CalDAV username can differ from the organizer email used for SMTP', async () => {
+  await page.getByRole('button', { name: 'Subscribe to a calendar' }).click();
+  const subscription = page.getByRole('dialog', { name: 'Subscribe to a calendar' });
+  await subscription.getByRole('combobox').selectOption({ label: 'Private CalDAV' });
+  await subscription.getByLabel('Calendar URL').fill('https://calendar.example.test/dav/');
+  await subscription.getByLabel('CalDAV username').fill('calendar-user');
+  await subscription.getByLabel('Calendar password').fill('calendar-app-password');
+  await subscription.getByRole('button', { name: 'Connect' }).click();
+  await subscription.getByRole('checkbox', { name: 'Shared calendar · Read-only' }).uncheck();
+  await subscription.getByRole('button', { name: 'Subscribe', exact: true }).click();
+  await subscription.waitFor({ state: 'detached', timeout: 5000 });
+
+  const editor = page.locator('.editor[role="dialog"]');
+  await page.locator('button.compose').first().click();
+  await editor.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption({ label: 'Private calendar' });
+  await editor.locator('input.title').fill('Private appointment');
+  await editor.getByRole('button', { name: 'Create event', exact: true }).click();
+  await editor.waitFor({ state: 'detached', timeout: 5000 });
+
+  await page.locator('button.compose').first().click();
+  await editor.getByRole('combobox', { name: 'Calendar', exact: true }).selectOption({ label: 'Private calendar' });
+  await editor.locator('input.title').fill('Private meeting');
+  await editor.getByLabel('Guests', { exact: true }).fill('guest@example.test');
+  await editor.getByLabel('Guests', { exact: true }).press('Enter');
+  await editor.getByRole('button', { name: 'Configure SMTP' }).click();
+  const smtp = page.getByRole('dialog', { name: 'Configure SMTP' });
+  await smtp.getByLabel('Organizer email address').fill('private@example.test');
+  await smtp.getByLabel('Invitation delivery').selectOption({ label: 'Use a separate SMTP server' });
+  await smtp.getByLabel('Sender name (optional)').fill('Calendar Team');
+  await smtp.getByLabel('SMTP server', { exact: true }).fill('smtp.example.test');
+  await smtp.getByLabel('SMTP password').fill('smtp-app-password');
+  await smtp.getByRole('button', { name: 'Test and save' }).click();
+  await smtp.waitFor({ state: 'detached', timeout: 5000 });
+  await editor.getByRole('button', { name: 'Save and send invitations' }).click();
+  await editor.waitFor({ state: 'detached', timeout: 5000 });
+  await page.locator('.toast', { hasText: 'Invitations queued' }).first().waitFor({ timeout: 5000 });
+
+  const privateRow = page.locator('.cal-row', { hasText: 'Private calendar' });
+  await privateRow.hover();
+  const calendarMenu = privateRow.getByRole('button', { name: 'Calendar color' });
+  await calendarMenu.click();
+  await page.getByRole('button', { name: 'Configure SMTP' }).click();
+  if (await smtp.getByLabel('Sender name (optional)').inputValue() !== 'Calendar Team') {
+    throw new Error('The sender name was not saved');
+  }
+  await smtp.getByRole('button', { name: 'Cancel' }).click();
+  await calendarMenu.click();
+  await page.getByRole('button', { name: 'Disconnect CalDAV' }).click();
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Disconnect CalDAV' }).click();
+  await privateRow.waitFor({ state: 'detached', timeout: 5000 });
 });
 
 await step('a repeating event reads its repeat rule in words, in the popover and the editor', async () => {

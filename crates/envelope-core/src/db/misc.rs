@@ -570,7 +570,8 @@ pub fn outbox_retry_waiting(tx: &Transaction<'_>, account_id: i64, now: i64) -> 
 
 pub fn outbox_reschedule(tx: &Transaction<'_>, id: i64, send_at: i64) -> Result<()> {
     tx.execute(
-        "UPDATE outbox SET state = 'queued', send_at = ?, error = NULL WHERE id = ?",
+        "UPDATE outbox SET state = 'queued', send_at = ?, error = NULL
+         WHERE id = ? AND state IN ('queued', 'failed')",
         params![send_at, id],
     )?;
     Ok(())
